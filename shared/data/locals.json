@@ -1,0 +1,136 @@
+{
+  "_about": "Locals: the people who never left. Small camps out in the country, each on its own ground, each living off one trade. They are not soldiers: hunting guns and work clothes, a few of them walking the bounds of their ground while the rest keep the fire. Step onto their ground and whoever sees you tells you once to leave; stay past graceMs, come within `close` metres of one, shoot, or take from their stores, and the whole camp turns on you until you have been gone hostileMs. Leave when told and nothing happens. Each kind of camp holds something you get nowhere else, or far more of it than anywhere else. A camp you empty restocks, and its people come back, after restockMs. Distances in metres, times in ms.",
+  "_on": "Switched off until the rest is built (the people, their stores, how they are drawn): with on false the map has no camps at all.",
+  "on": false,
+  "count": 44,
+  "tries": 3200,
+  "minApart": 1300,
+  "minFromTown": 450,
+  "minFromBuilding": 110,
+  "minFromRoad": 45,
+  "maxFromRoad": 500,
+  "minFromRiverCamp": 500,
+  "minFromLanding": 300,
+  "wakeM": 300,
+  "sleepM": 700,
+  "seenWithin": 230,
+  "hostileMs": 210000,
+  "restockMs": [1500000, 2400000],
+  "noRoguesWithin": 170,
+  "xp": { "kill": 60, "cleared": 120 },
+  "kinds": {
+    "timber": {
+      "name": "Timber camp", "people": "the loggers", "member": "Logger", "icon": "🪓",
+      "where": { "cover": ["woods"], "biome": { "forest": 0.45 } }, "weight": 5,
+      "territory": 62, "members": 4, "walkers": 2, "hp": 115, "damageMul": 0.34,
+      "weapons": ["shotgun", "sidearm", "shotgun", "carbine"],
+      "outfits": ["remy", "james"], "dye": "navy",
+      "tactics": { "style": "push", "sight": 48, "graceMs": 9000, "close": 14, "bestMin": 6, "bestMax": 16, "leash": 95, "pace": 1.0, "aim": 0.9 },
+      "props": ["tent", "tent", "leanto", "woodpile", "woodpile", "logs", "sawbuck", "barrel"],
+      "holds": "sawn lumber by the stack, and a felling axe",
+      "stores": [
+        { "name": "Stack of sawn lumber", "kind": "wood", "amount": [60, 90], "n": 3 },
+        { "gear": "fellingAxe" }
+      ],
+      "says": ["This is our cut. Turn around.", "You're on timber-crew ground. Back the way you came.", "Nothing here for you. Go on."]
+    },
+    "deer": {
+      "name": "Deer camp", "people": "the hunters", "member": "Hunter", "icon": "🦌",
+      "where": { "cover": ["woods", "scrub"], "biome": { "mountain": 0.3 }, "orBiome": { "plains": 0.5 } }, "weight": 4,
+      "territory": 75, "members": 3, "walkers": 1, "hp": 100, "damageMul": 0.3,
+      "weapons": ["dmr", "dmr", "sidearm"], "model": { "dmr": "deer" },
+      "outfits": ["james", "remy"], "dye": "orange",
+      "tactics": { "style": "standoff", "sight": 70, "graceMs": 8000, "close": 12, "bestMin": 26, "bestMax": 55, "leash": 120, "pace": 2.6, "aim": 1.5 },
+      "props": ["tent", "tent", "meatpole", "cooler", "logs", "table"],
+      "holds": "a scoped deer rifle, and venison jerky",
+      "stores": [
+        { "name": "Tin of venison jerky", "kind": "jerky", "amount": [5, 8], "n": 2 },
+        { "gear": "deerRifle" },
+        { "name": "Box of rifle rounds", "kind": "ammo", "amount": [30, 50], "n": 1 }
+      ],
+      "says": ["Private lease. You're walking through our stands.", "Hold it. This is our hunting ground. Go around.", "That's far enough. Turn around."]
+    },
+    "still": {
+      "name": "Still", "people": "the moonshiners", "member": "Moonshiner", "icon": "🫙",
+      "where": { "cover": ["woods", "marsh", "scrub"], "biome": { "sea": 0.2 }, "minFromRoad": 200, "maxY": 22 }, "weight": 4,
+      "territory": 48, "members": 3, "walkers": 1, "hp": 105, "damageMul": 0.36,
+      "weapons": ["shotgun", "sidearm", "sidearm"],
+      "outfits": ["remy", "james", "liza"], "dye": "gray",
+      "tactics": { "style": "hold", "sight": 40, "graceMs": 5000, "close": 16, "bestMin": 4, "bestMax": 14, "leash": 55, "pace": 1.0, "aim": 1.0 },
+      "props": ["leanto", "tent", "still", "barrel", "barrel", "crates", "woodpile"],
+      "holds": "moonshine by the case (towns pay well for it)",
+      "stores": [
+        { "name": "Case of moonshine", "kind": "shine", "amount": [9, 14], "n": 3 }
+      ],
+      "says": ["You didn't see nothing. Walk away.", "Wrong creek, friend. Turn around.", "Git. I won't say it twice."]
+    },
+    "bees": {
+      "name": "Bee yard", "people": "the beekeepers", "member": "Beekeeper", "icon": "🍯",
+      "where": { "cover": ["woods", "scrub", "grass"], "biome": { "sea": 0.12 }, "maxBiome": { "sea": 0.7 } }, "weight": 3,
+      "territory": 46, "members": 2, "walkers": 1, "hp": 90, "damageMul": 0.3,
+      "weapons": ["shotgun", "sidearm"],
+      "outfits": ["liza", "remy"], "dye": "tan",
+      "tactics": { "style": "hold", "sight": 42, "graceMs": 11000, "close": 10, "bestMin": 5, "bestMax": 15, "leash": 50, "pace": 1.2, "aim": 0.85 },
+      "props": ["tent", "hives", "hives", "hives", "table", "crates"],
+      "holds": "tupelo honey by the crate",
+      "stores": [
+        { "name": "Crate of tupelo honey", "kind": "honey", "amount": [10, 15], "n": 3 }
+      ],
+      "says": ["Mind the hives. And mind yourself: off you go.", "These are our bees. Keep walking.", "Nothing for you here. Go on now."]
+    },
+    "trappers": {
+      "name": "Trappers' camp", "people": "the trappers", "member": "Trapper", "icon": "🐊",
+      "where": { "cover": ["woods", "marsh", "scrub", "grass"], "biome": { "sea": 0.5 }, "maxY": 14 }, "weight": 3,
+      "territory": 55, "members": 3, "walkers": 2, "hp": 110, "damageMul": 0.35,
+      "weapons": ["shotgun", "shotgun", "sidearm"],
+      "outfits": ["james", "remy"], "dye": "olive",
+      "tactics": { "style": "push", "sight": 45, "graceMs": 8000, "close": 13, "bestMin": 5, "bestMax": 13, "leash": 85, "pace": 1.0, "aim": 0.95 },
+      "props": ["leanto", "tent", "rack", "rack", "table", "barrel"],
+      "holds": "gator hides by the bale, and a gator-hide vest",
+      "stores": [
+        { "name": "Bale of gator hides", "kind": "hide", "amount": [5, 8], "n": 2 },
+        { "gear": "hideVest" }
+      ],
+      "says": ["Our lines run through here. Back out the way you came.", "You're in our swamp. Leave it.", "Go on. Gators aren't the only thing out here."]
+    },
+    "scrap": {
+      "name": "Scrap yard", "people": "the scrappers", "member": "Scrapper", "icon": "🔧",
+      "where": { "cover": ["grass", "scrub", "bare", "crops"], "biome": { "plains": 0.5 }, "maxFromRoad": 260 }, "weight": 4,
+      "territory": 52, "members": 4, "walkers": 1, "hp": 115, "damageMul": 0.36,
+      "weapons": ["smg", "shotgun", "sidearm", "carbine"],
+      "outfits": ["james", "remy", "liza"], "dye": "woods",
+      "tactics": { "style": "hold", "sight": 46, "graceMs": 7000, "close": 15, "bestMin": 6, "bestMax": 20, "leash": 70, "pace": 0.9, "aim": 0.9 },
+      "props": ["leanto", "tent", "junk", "junk", "pallets", "drums", "junk", "bench"],
+      "holds": "parts, tech and salvage by the bin, and a gun they rebuilt",
+      "stores": [
+        { "name": "Bin of stripped parts", "kind": "parts", "amount": [30, 50], "n": 1 },
+        { "name": "Box of pulled boards", "kind": "tech", "amount": [14, 24], "n": 1 },
+        { "name": "Heap of sorted salvage", "kind": "salvage", "amount": [30, 50], "n": 1 },
+        { "gear": "scrapGun" }
+      ],
+      "says": ["Everything on this lot is spoken for. Walk on.", "Ours. All of it. Turn around.", "You're not a customer. Go."]
+    },
+    "hog": {
+      "name": "Hog camp", "people": "the hog hunters", "member": "Hog hunter", "icon": "🐗",
+      "where": { "cover": ["scrub", "grass", "woods", "crops"], "biome": { "desert": 0.3 }, "orBiome": { "plains": 0.6 } }, "weight": 3,
+      "territory": 58, "members": 3, "walkers": 1, "dogs": 2, "hp": 110, "damageMul": 0.34,
+      "weapons": ["sidearm", "shotgun", "sidearm"],
+      "outfits": ["remy", "james"], "dye": "tan",
+      "tactics": { "style": "push", "sight": 46, "graceMs": 8000, "close": 13, "bestMin": 7, "bestMax": 17, "leash": 100, "pace": 1.0, "aim": 0.9 },
+      "props": ["tent", "leanto", "smoker", "pen", "pen", "cooler", "logs"],
+      "holds": "smoked meat ready to eat, and a pair of catch dogs you would rather not meet",
+      "stores": [
+        { "name": "Rack of smoked pork", "kind": "meals", "amount": [4, 6], "n": 3 }
+      ],
+      "says": ["Call it a warning: the dogs don't give one. Turn around.", "This is our hunting ground. Back off.", "Go on, before I let the dogs go."]
+    }
+  },
+  "dog": { "name": "Catch dog", "hp": 70, "speed": 7.4, "bite": 11, "biteEveryMs": 900, "leash": 110 },
+  "gear": {
+    "_about": "What only a camp has. tool: a tool with gain (times the wood a swing brings in) and durMul (times as long before it wears out). weapon: a gun as built. armor: a vest from arsenal.json armors (found: true keeps it off the blueprints list).",
+    "fellingAxe": { "tool": "hatchet", "name": "Felling axe", "gain": 2, "durMul": 3, "desc": "A logger's axe: twice the wood from every swing, and it outlasts three hatchets." },
+    "deerRifle": { "weapon": "dmr", "model": "deer", "parts": { "optic": "sniper" }, "paint": "woodland", "name": "Hunter's deer rifle" },
+    "hideVest": { "armor": "hide" },
+    "scrapGun": { "weapon": ["smg", "carbine", "shotgun"], "parts": "tuned", "paint": "urban", "name": "scrap-yard build" }
+  }
+}

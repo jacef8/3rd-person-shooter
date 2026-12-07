@@ -10,6 +10,7 @@ import { polyDist, lakeDepth, segDist, project, REAL_SIZE } from './geography.js
 import RIVER from './data/river.json' with { type: 'json' };
 import EXTRA from './data/real-extra.json' with { type: 'json' };
 import { wallRuns, condOf } from './bldg.js';
+import LOCALS from './data/locals.json' with { type: 'json' };
 export { WATER_LEVEL } from './terrain.js';
 
 export const DEFAULT_WORLD_SIZE = REAL_SIZE;   // 30 x 30 km of the real Bristol, FL area at 1:1
@@ -1648,6 +1649,135 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     }
   }
 
+  /**
+   * The locals' camps (shared/data/locals.json): a fire, a tent or two, and the gear of whatever trade the
+   * place lives off, on level dry ground out in the country: off the roads, away from every town, building,
+   * landing and river camp, and well apart from each other. Which kind stands where follows the land:
+   * loggers in the pine flatwoods, hunters up in the hills, stills and bee yards along the river swamp,
+   * trappers in it, scrappers on open ground by a road, hog hunters in the scrub. The kind with the least
+   * ground to choose from picks first. Its own random numbers, so nothing else on the map moves.
+   * Every piece is a solid box (type 'encamp', drawn by client/camps.js); `locals` says where each camp is,
+   * where its stores lie, where its people stand and the round its walkers make (the server runs them).
+   * Sizes: across (as seen from the fire), deep, high.
+   */
+  const CAMP = { fire: [1.3, 1.3, 0.4], seat: [1.7, 0.42, 0.42], tent: [2.7, 3.2, 1.7], leanto: [3.6, 2.4, 2.1], woodpile: [1.9, 0.55, 1.05], logs: [3.4, 1.3, 0.9], sawbuck: [1.5, 0.8, 1.0],
+    barrel: [0.64, 0.64, 0.92], drums: [1.32, 0.66, 0.92], pallets: [1.2, 1.0, 0.9], junk: [1.7, 0.85, 0.85], bench: [1.6, 0.55, 0.85], still: [2.3, 1.4, 1.9], hives: [1.9, 0.6, 1.1],
+    rack: [2.2, 0.5, 1.9], meatpole: [2.6, 0.5, 2.6], cooler: [1.0, 0.5, 0.5], table: [1.8, 0.8, 0.8], crates: [1.3, 0.9, 0.9], smoker: [1.6, 0.8, 1.7], pen: [3.0, 2.4, 1.2] };
+  const locals = [];
+  if (real.locals !== false && LOCALS.on && LOCALS.count > 0) {
+    const lr = mulberry32((seed ^ 0x10ca15) >>> 0);
+    // Sixteen ways to face, a sixteenth of a turn apart (written out, so every machine gets the same camp).
+    const DIRS = [[1, 0], [0.9239, 0.3827], [0.7071, 0.7071], [0.3827, 0.9239], [0, 1], [-0.3827, 0.9239], [-0.7071, 0.7071], [-0.9239, 0.3827],
+      [-1, 0], [-0.9239, -0.3827], [-0.7071, -0.7071], [-0.3827, -0.9239], [0, -1], [0.3827, -0.9239], [0.7071, -0.7071], [0.9239, -0.3827]];
+    const KINDS = Object.entries(LOCALS.kinds), r1 = (v) => Math.round(v * 10) / 10;
+    const maxRoad = Math.max(LOCALS.maxFromRoad, ...KINDS.map(([, K]) => K.where.maxFromRoad ?? 0));
+    const atLeast = (b, req) => Object.entries(req).every(([k, v]) => b[k] >= v);
+    const fits = (K, c, b, rd, y) => {
+      const w = K.where;
+      if (w.maxY != null && y > w.maxY) return false;   // (a swamp trade stays down in the swamp, not up on the bluff over it)
+      if (terrain.hasCover && w.cover && !w.cover.some((n) => COVER[n] === c)) return false;
+      if (w.biome && !atLeast(b, w.biome) && !(w.orBiome && atLeast(b, w.orBiome))) return false;
+      if (w.maxBiome && Object.entries(w.maxBiome).some(([k, v]) => b[k] > v)) return false;
+      return rd >= (w.minFromRoad ?? LOCALS.minFromRoad) && rd <= (w.maxFromRoad ?? LOCALS.maxFromRoad);
+    };
+    // Everywhere a camp could stand, and which kinds would.
+    const pool = [], mb = LOCALS.minFromBuilding;
+    for (let i = 0; i < (LOCALS.tries ?? 3200); i++) {
+      const x = (lr() * 2 - 1) * (half - 700), z = (lr() * 2 - 1) * (half - 700), y = terrain.exact(x, z);
+      if (y < 1.2 || inTown(x, z, LOCALS.minFromTown)) continue;
+      const c = terrain.cover(x, z);
+      if (c === COVER.water || c === COVER.town) continue;
+      const lvl = span4(x, z, 14, terrain.exact);
+      if (lvl.lo < 0.9 || lvl.hi - lvl.lo > 1.4) continue;
+      const b = terrain.biome(x, z);
+      if (!KINDS.some(([, K]) => fits(K, c, b, K.where.minFromRoad ?? LOCALS.minFromRoad, y))) continue;   // (the land first: finding the road is the slow part)
+      const rd = roadDist(x, z, maxRoad), kinds = KINDS.filter(([, K]) => fits(K, c, b, rd, y)).map(([k]) => k);
+      if (!kinds.length) continue;
+      if (solidAt(x - mb, z - mb, x + mb, z + mb) || nearRail(x, z, 60) || terrain.underDeck(x, z, 80) || !freeRect(x - 22, z - 22, x + 22, z + 22, 4)) continue;
+      if (camps.some((q) => Math.hypot(q.x - x, q.z - z) < LOCALS.minFromRiverCamp) || [...docks, ...landingZones].some((q) => Math.hypot(q.x - x, q.z - z) < LOCALS.minFromLanding)) continue;
+      if ((LOCALS.keepOut || []).some(([kx, kz, kr]) => Math.hypot(kx - x, kz - z) < kr)) continue;
+      pool.push({ x, z, kinds, b });
+    }
+    /** Lay one camp out round its fire at (x, z): the record for `locals`, or null if the ground won't take it. */
+    const layCamp = (key, K, x, z) => {
+      let hx = lr() * 2 - 1, hz = lr() * 2 - 1; const hl = Math.sqrt(hx * hx + hz * hz);
+      if (hl < 0.05) { hx = 1; hz = 0; } else { hx /= hl; hz /= hl; }
+      const dir = (i) => { const [dx, dz] = DIRS[((i % 16) + 16) % 16]; return [dx * hx - dz * hz, dx * hz + dz * hx]; };
+      const at = (i, r, t = 0) => { const [dx, dz] = dir(i); return [x + dx * r - dz * t, z + dz * r + dx * t]; };   // `t`: sideways, to the left as seen from the fire
+      const made = [], id = locals.length, fs = () => Math.floor(lr() * 1e6);
+      /** One piece, its middle at (px, pz), its front toward (fx, fz): false on a slope, in the wet or on another piece. */
+      const put = (kind, px, pz, fx, fz, need = true) => {
+        const [L, D, Hk] = CAMP[kind], ca = fz, sa = -fx, hw = L / 2, hd = D / 2;
+        const cs = [[-hw, -hd], [hw, -hd], [-hw, hd], [hw, hd]].map(([u, v]) => [px + ca * u - sa * v, pz + sa * u + ca * v]);
+        const gc = terrain.exact(px, pz), hs = cs.map(([cx, cz]) => terrain.exact(cx, cz)), lo = Math.min(gc, ...hs), hi = Math.max(gc, ...hs);
+        if (lo < 0.7 || hi - lo > (L > 2.5 ? 0.8 : 0.5)) return false;
+        const rr = Math.hypot(hw, hd);
+        if (made.some((m) => Math.hypot(m.cx - px, m.cz - pz) < m.rr + rr + 0.25)) return false;
+        const ex = Math.abs(ca) * hw + Math.abs(sa) * hd, ez = Math.abs(sa) * hw + Math.abs(ca) * hd;
+        made.push({ minX: px - ex, minZ: pz - ez, maxX: px + ex, maxZ: pz + ez, cx: px, cz: pz, hw, hd, ang: Math.atan2(sa, ca), ca, sa, rr, h: +(Hk + gc - lo + 0.25).toFixed(2), y0: +(lo - 0.25).toFixed(2), type: 'encamp', furn: kind, camp: id,
+          fr: [+fx.toFixed(4), +fz.toFixed(4)], fl: L, fd: D, gy: +gc.toFixed(2), fs: fs(), ck: key, need });
+        return true;
+      };
+      const facing = (i) => { const [dx, dz] = dir(i); return [-dx, -dz]; };   // toward the fire
+      if (!put('fire', x, z, hx, hz)) return null;
+      for (const i of [2, 14]) { const [px, pz] = at(i, 2.6); put('seat', px, pz, ...facing(i), false); }
+      // Shelters across the back, their mouths to the fire; the stores lie at their mouths.
+      const shelters = K.props.filter((k) => k === 'tent' || k === 'leanto'), work = K.props.filter((k) => k !== 'tent' && k !== 'leanto');
+      const backs = shelters.length >= 3 ? [8, 5, 11] : shelters.length === 2 ? [6, 10] : [8], stores = [];
+      shelters.slice(0, 3).forEach((k, n) => {
+        const i = backs[n], r = 7.6 + (n ? 0.3 : 0) + lr() * 0.5, [px, pz] = at(i, r);
+        if (put(k, px, pz, ...facing(i))) stores.push(at(i, r - CAMP[k][1] / 2 - 1.0, (n % 2 ? -1 : 1) * 0.5));
+      });
+      if (!stores.length) return null;
+      for (const [i, r] of [[12, 5.2], [4, 5.2], [0, 5.0]]) stores.push(at(i, r));
+      // What the camp works with, out round the edge: things of a kind stand together in a row.
+      const groups = []; for (const k of work) { const g = groups.find((q) => q[0] === k); if (g) g.push(k); else groups.push([k]); }
+      const slots = [[14, 10.5], [2, 10.5], [0, 12.8], [12, 11.5], [4, 11.5], [10, 12.6], [6, 12.6], [15, 14.5], [1, 14.5]];
+      for (let i = groups.length - 1; i > 0; i--) { const j = Math.floor(lr() * (i + 1)); [groups[i], groups[j]] = [groups[j], groups[i]]; }
+      const works = [];
+      groups.forEach((g, n) => {
+        const [i, r0] = slots[n % slots.length], k = g[0], [L, D] = CAMP[k], r = r0 + lr() * 0.8, gap = L + (L > 2.5 ? 0.25 : 0.35);
+        let any = false;
+        g.forEach((_, j) => { const [px, pz] = at(i, r, (j - (g.length - 1) / 2) * gap); if (put(k, px, pz, ...facing(i), false)) any = true; });
+        if (any && works.length < 2 && k !== 'barrel' && k !== 'drums' && k !== 'cooler') works.push(at(i, r - D / 2 - 0.9));
+      });
+      if (made.filter((m) => m.need).length < Math.min(2, 1 + shelters.length)) return null;
+      // Where its people stand by the fire, and the round its walkers make of their ground.
+      const spot = ([px, pz]) => [r1(px), r1(pz)];
+      const posts = [[1, 3.6], [15, 3.6], [7, 4.0], [9, 4.0], [3, 4.6], [13, 4.6]].map(([i, r]) => at(i, r)).filter(([px, pz]) => !made.some((m) => Math.hypot(m.cx - px, m.cz - pz) < m.rr + 0.6));
+      const loop = [];
+      for (let i = 0; i < 16; i += 2) {
+        let r = K.territory * (0.55 + lr() * 0.25), p = at(i, r);
+        for (let t = 0; t < 4 && (terrain.exact(p[0], p[1]) < 0.6 || solidAt(p[0] - 1, p[1] - 1, p[0] + 1, p[1] + 1)); t++) { r *= 0.7; p = at(i, r); }
+        if (terrain.exact(p[0], p[1]) >= 0.6) loop.push(spot(p));
+      }
+      if (loop.length < 4) return null;
+      for (const m of made) { const { rr, need, ...b } = m; b.id = boxes.length; boxes.push(b); grid.insert(b); }
+      // A clearing: the lazy trees keep off it.
+      for (const [ax, az] of [[15, 22], [22, 15], [19, 19]]) reserve({ minX: x - ax, minZ: z - az, maxX: x + ax, maxZ: z + az });
+      let road = null, rd = Infinity;
+      for (const sg of roadGrid.near(x, z, maxRoad)) { if (!sg.name) continue; const d = segDist(x, z, sg.x1, sg.z1, sg.x2, sg.z2).d; if (d < rd) { rd = d; road = sg.name; } }
+      return { id, kind: key, name: K.name, ...(road ? { off: road } : {}), x: r1(x), z: r1(z), y: +terrain.exact(x, z).toFixed(2), r: K.territory, head: [+hx.toFixed(4), +hz.toFixed(4)],
+        stores: stores.map(spot), posts: posts.map(spot), work: works.map(spot), loop };
+    };
+    // The kind with the fewest places to choose from goes first, each to its share of the camps.
+    const total = KINDS.reduce((n, [, K]) => n + K.weight, 0);
+    const order = KINDS.map(([key, K]) => {
+      // (a kind with a second choice of country takes its first choice while there is any: hunters up in the hills before the farmland)
+      const all = pool.filter((q) => q.kinds.includes(key)), first = K.where.orBiome ? all.filter((q) => atLeast(q.b, K.where.biome)) : all;
+      return { key, K, sites: [...first, ...all.filter((q) => !first.includes(q))], want: Math.max(1, Math.round(LOCALS.count * K.weight / total)) };
+    }).sort((a, b) => a.sites.length - b.sites.length);
+    for (const { key, K, sites, want } of order) {
+      let n = 0;
+      for (const q of sites) {
+        if (n >= want || locals.length >= LOCALS.count) break;
+        if (q.used || locals.some((c) => Math.hypot(c.x - q.x, c.z - q.z) < LOCALS.minApart)) continue;
+        const c = layCamp(key, K, q.x, q.z);
+        if (c) { locals.push(c); q.used = true; n++; }
+      }
+    }
+  }
+
   // ---- lazy countryside: trees (longleaf pine flatwoods, hardwood hills, cypress swamps), rocks,
   // scrub, and (without real data) roadside homesteads standing in for the real rural houses.
   const NATURE_TILE = 128;
@@ -1777,7 +1907,7 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
   return {
     seed, size, half, boxes, buildings, grid, terrain, houses, towns, roads, roadGrid, highways, bridges: decks, landmarks, labels, contacts, terminals,
     lootSpawns: spawns, landingZones, campSites, origin: geo.origin, centre: geo.centre,
-    docks, camps, river: river ? river.pts : null, powerLines, rails, airstrips, shops, communities,
+    docks, camps, locals, river: river ? river.pts : null, powerLines, rails, airstrips, shops, communities,
     /** The trees in one 128 m countryside tile, for drawing far-off woods without loading them into the world. */
     natureTile: (tx, tz) => natureTile(tx, tz, terrain.exact).filter((b) => b.type === 'tree' || b.type === 'pine'), natureTileSize: NATURE_TILE,
     felled,
