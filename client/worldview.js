@@ -306,6 +306,17 @@ vec2 dzWave(vec2 p, vec2 dir, float k, float sp, float a) { float ph = dot(p, di
   // The ground: smooth shading, and fine colour variation worked out per pixel from where it is (patches
   // of lighter and darker grass, soil showing through) so it reads as ground, not flat-coloured tiles.
   const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  // What the ground's shader and the grass tufts' share, so the foot of a tuft is the ground it stands
+  // on: the patches of lighter and darker ground across a field (`dzPatch`, 0 to 1), the grass
+  // ground's photo (two photos, half and half), and how a photo's detail is laid on the map's colour.
+  const GROUND_NOISE = `float dzHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float dzNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(dzHash(i), dzHash(i + vec2(1, 0)), f.x), mix(dzHash(i + vec2(0, 1)), dzHash(i + vec2(1, 1)), f.x), f.y); }
+float dzPatch(vec2 q) { return dzNoise(q * 0.035) * 0.6 + dzNoise(q * 0.11) * 0.4; }
+float dzPatchShade(float big) { return 0.86 + big * 0.28; }`;
+  const GROUND_PHOTO = `vec3 dzGrassPhoto(sampler2D a, sampler2D b, vec2 q) { return mix(texture2D(a, q / 3.0).rgb, texture2D(b, (mat2(0.8, -0.6, 0.6, 0.8) * q / 3.6 + 0.37) * 1.1).rgb * vec3(0.95, 0.9, 0.75), 0.5); }
+vec3 dzDetail(vec3 base, vec3 photo, vec3 pa) { return mix(base * min(photo / pa, vec3(4.0)), photo * (dot(base, vec3(0.3, 0.59, 0.11)) / dot(pa, vec3(0.3, 0.59, 0.11))), 0.2); }`;
+  const GRASS_PHOTO = [0.16, 0.151, 0.027];   // the grass photos' average colour (as the light they give back)
   const shadeAt = { value: new THREE.Vector2(50, 70) };   // where drawn shadows end (the woods floor is shaded past there: see the shader)
   // Photo-scanned ground (Poly Haven, CC0; client/textures/pbr): grass, forest floor, leaf litter and
   // sand, with their normal maps, laid in world space and blended by what the land really is there
@@ -333,13 +344,12 @@ uniform sampler2D uN_grass, uN_forest, uN_sand, uN_trail;
 #endif
 varying vec3 vWorldP;
 varying vec4 vMat;
-float dzHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float dzNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(dzHash(i), dzHash(i + vec2(1, 0)), f.x), mix(dzHash(i + vec2(0, 1)), dzHash(i + vec2(1, 1)), f.x), f.y); }
+${GROUND_NOISE}
+${GROUND_PHOTO}
 vec3 dzN = vec3(0.0, 0.0, 1.0);`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 { vec2 q = vWorldP.xz;
-  float big = dzNoise(q * 0.035) * 0.6 + dzNoise(q * 0.11) * 0.4;     // patches across a field
+  float big = dzPatch(q);     // patches across a field
   // How much of each kind of ground, from the land cover (woods, sand, bare dirt, grass), broken up a
   // little by noise so the edges between them aren't straight lines.
   // (Only the kinds already here vary, so a field never reads the sand or woods photos.)
@@ -357,15 +367,13 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
   }
   if (w.y > 0.02) photo += texture2D(uG_sand, qb).rgb * w.y;
   if (w.z > 0.02) photo += texture2D(uG_trail, qa).rgb * w.z;
-  if (w.w > 0.02) photo += mix(texture2D(uG_grass, qa).rgb, texture2D(uGrass, qb * 1.1).rgb * vec3(0.95, 0.9, 0.75), 0.5) * w.w;
+  if (w.w > 0.02) photo += dzGrassPhoto(uG_grass, uGrass, q) * w.w;
   // The ground's colour is the map's (a pasture green, the woods floor straw-brown, each field its
   // crop); the photo gives it its detail. So each photo is taken against its own average colour (not
   // this pixel's): what's left is its light and dark and its flecks of other colours. (The grass photo
   // on its own is dry and yellow: laid on as it was, every lawn in the county looked like straw.)
-  vec3 pa = mix(vec3(0.291, 0.249, 0.119), vec3(0.235, 0.15, 0.049), leafy) * w.x + vec3(0.228, 0.174, 0.11) * w.y + vec3(0.299, 0.224, 0.152) * w.z + vec3(0.16, 0.151, 0.027) * w.w;
-  float gl = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11)), pl = dot(pa, vec3(0.3, 0.59, 0.11));
-  vec3 real = mix(diffuseColor.rgb * min(photo / pa, vec3(4.0)), photo * (gl / pl), 0.2);
-  diffuseColor.rgb = real * (0.86 + big * 0.28);
+  vec3 pa = mix(vec3(0.291, 0.249, 0.119), vec3(0.235, 0.15, 0.049), leafy) * w.x + vec3(0.228, 0.174, 0.11) * w.y + vec3(0.299, 0.224, 0.152) * w.z + vec3(${GRASS_PHOTO.join(', ')}) * w.w;
+  diffuseColor.rgb = dzDetail(diffuseColor.rgb, photo, pa) * dzPatchShade(big);
   // Past where shadows are drawn, the woods floor is still under its trees: shaded as they'd shade it.
   diffuseColor.rgb *= 1.0 - 0.5 * w.x * smoothstep(uShadeAt.x, uShadeAt.y, length(vViewPosition));
 #ifdef DZ_GROUND_NORMALS
@@ -890,18 +898,32 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
   const TUFT_RGB = [0.078, 0.132, 0.025];   // the sheet's average colour (build_plants.py prints it), for matching tufts to the ground
   const grassMat = new THREE.MeshStandardMaterial({ map: tuftTex, alphaTest: 0.3, alphaToCoverage: true, roughness: 1, side: THREE.DoubleSide });
   grassMat.onBeforeCompile = (sh) => {
-    sh.uniforms.uTime = waterTime;
-    foliageLight(sh, [tuftTex, 1024, 1024], 0.16);
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying float vBlade;\nattribute float aCell;')
-      .replace('#include <uv_vertex>', '#include <uv_vertex>\n#ifdef USE_MAP\n  vMapUv = vMapUv * 0.5 + vec2(mod(aCell, 2.0) * 0.5, aCell < 1.5 ? 0.5 : 0.0);\n#endif')   // (one of the four tufts)
+    sh.uniforms.uTime = waterTime; sh.uniforms.uG_grass = { value: GTEX.grass }; sh.uniforms.uGrass = { value: grassTex };
+    foliageLight(sh, [tuftTex, 1024, 1024], 0.16, 'vBlade');
+    // (aCell: which of the four tufts on the sheet, and after the point, how light or dark this one is.)
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\nuniform float uTime;\nvarying float vBlade;\nvarying vec2 vTuft, vGroundQ;\nattribute float aCell;\n${GROUND_NOISE}`)
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\n#ifdef USE_MAP\n  { float cell = floor(aCell); vMapUv = vMapUv * 0.5 + vec2(mod(cell, 2.0) * 0.5, cell < 1.5 ? 0.5 : 0.0); }\n#endif')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 vBlade = position.y;
 { vec4 wp = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+  vTuft = vec2(dzPatchShade(dzPatch(wp.xz)), 0.78 + fract(aCell) * 0.2626);
   float sway = sin(uTime * 1.6 + wp.x * 0.31 + wp.z * 0.23) * 0.6 + sin(uTime * 2.7 + wp.x * 0.9 - wp.z * 0.5) * 0.25;
   float bend = position.y * position.y;
-  transformed.x += sway * bend * 0.22; transformed.z += sway * bend * 0.12; }`);
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vBlade;')
-      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= mix(0.78, 1.1, vBlade);')
+  transformed.x += sway * bend * 0.22; transformed.z += sway * bend * 0.12;
+  vec4 at = instanceMatrix * vec4(transformed, 1.0);
+  vGroundQ = at.xz + at.y * vec2(0.83, 0.55); }`);   // (the photo is read at a slant up the card: straight up, it would be stripes)
+    // The foot of a tuft is the ground it stands on: the same colour (its instance colour: see stepGrass),
+    // the same light and dark patches and the same photo's detail. The blades come into their own on
+    // the way up: the ground's colour mostly, with a little of the picture's own green, darker low
+    // down, some tufts lighter and some darker. (Blades darker than the lawn at the foot drew a dark X
+    // on the ground under every tuft, two crossed cards seen from above, and a lawn of them read as a
+    // quilt. A plain colour there won't do either: through the tone curve a flat patch and a speckled
+    // one of the same average come out different colours.)
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nuniform sampler2D uG_grass, uGrass;\nvarying float vBlade;\nvarying vec2 vTuft, vGroundQ;\n${GROUND_PHOTO}`)
+      .replace('#include <color_fragment>', `{ vec3 ground = vColor.rgb * vTuft.x;
+  vec3 foot = dzDetail( ground, dzGrassPhoto( uG_grass, uGrass, vGroundQ ), vec3( ${GRASS_PHOTO.join(', ')} ) );
+  vec3 blade = diffuseColor.rgb * ( 0.25 + 0.75 * ground / vec3( ${TUFT_RGB.join(', ')} ) ) * mix( 0.78, 1.1, vBlade ) * vTuft.y;
+  diffuseColor.rgb = mix( foot, blade, smoothstep( 0.0, 0.45, vBlade ) ); }`)
       // Lit as the ground is (from above), whichever side of the blade you see: no black backs.
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);');
   };
@@ -978,10 +1000,8 @@ vBlade = position.y;
         const hgt = (0.34 + r * 0.38) * big, wid = (0.75 + ghash(gz, gx, k + 7) * 0.5) * big;
         e2.set((r - 0.5) * 0.12, r * 6.283, (ghash(gz, gx, k) - 0.5) * 0.12);
         tm2.compose(p2.set(x, meshHeight(x, z) - 0.03, z), q2.setFromEuler(e2), s2.set(wid, hgt, wid)).toArray(stage.m, n * 16);
-        stage.cell[n] = Math.floor(ghash(gx, gz, k * 3 + 5) * 4);
-        // The colour of the ground it grows from (with a little of the picture's own green), some tufts lighter, some darker.
-        const v = 0.78 + r * 0.26;
-        stage.c[n * 3] = v * (0.25 + 0.75 * c[0] / TUFT_RGB[0]); stage.c[n * 3 + 1] = v * (0.25 + 0.75 * c[1] / TUFT_RGB[1]); stage.c[n * 3 + 2] = v * (0.25 + 0.75 * c[2] / TUFT_RGB[2]);
+        stage.cell[n] = Math.floor(ghash(gx, gz, k * 3 + 5) * 4) + r * 0.99;   // which picture; and how light or dark (the shader's)
+        stage.c[n * 3] = c[0]; stage.c[n * 3 + 1] = c[1]; stage.c[n * 3 + 2] = c[2];   // the colour of the ground it grows from
         n++;
       }
     }

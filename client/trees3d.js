@@ -28,8 +28,9 @@ const CELL = { leaf: 0, needle: 1, moss: 2, palmetto: 3 };
  *   - drawn small and far off, a cut-out thins away to nothing (its picture is averaged, and less of
  *     it passes the cut): the cut is eased with distance, so far crowns stay as full as near ones
  * `tex`: [texture, width, height] of the picture, for working out how small it's being drawn.
+ * `thru`: how much shines through; `by`: a shader expression it's scaled by (grass: none at the foot).
  */
-export function foliageLight(sh, tex, thru = 0.45) {
+export function foliageLight(sh, tex, thru = 0.45, by = '') {
   sh.uniforms.uTexSize = { value: new THREE.Vector2(tex[1], tex[2]) };
   sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec2 uTexSize;')
     .replace('#include <map_fragment>', `#include <map_fragment>
@@ -42,7 +43,7 @@ export function foliageLight(sh, tex, thru = 0.45) {
     .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
 #if NUM_DIR_LIGHTS > 0
 { float through = pow( clamp( dot( - geometryViewDir, directionalLights[ 0 ].direction ), 0.0, 1.0 ), 2.0 );
-  reflectedLight.directDiffuse += directionalLights[ 0 ].color * diffuseColor.rgb * vec3( 1.1, 1.2, 0.5 ) * ( through * ${thru.toFixed(2)} * RECIPROCAL_PI ); }
+  reflectedLight.directDiffuse += directionalLights[ 0 ].color * diffuseColor.rgb * vec3( 1.1, 1.2, 0.5 ) * ( through * ${thru.toFixed(2)}${by && ` * ${by}`} * RECIPROCAL_PI ); }
 #endif`);
 }
 
