@@ -227,7 +227,7 @@ function quadUp(buf, p, c) {
 // Grime (the chunk's `grime`: it darkens whatever is behind it, by the colour given; white leaves it be).
 // As multipliers, before albedoOf: dirt washed down a wall, rust off a fixing, the green of mildew, soot.
 const DIRT = [0.76, 0.73, 0.67], RUSTY = [0.84, 0.64, 0.48], MOSS = [0.7, 0.78, 0.62], CLEAN = [1, 1, 1];
-const TARPS = [[0.25, 0.37, 0.56], [0.29, 0.4, 0.54], [0.5, 0.52, 0.54], [0.3, 0.4, 0.31]];   // two years in the sun: faded, not electric
+const TARPS = [[0.42, 0.52, 0.66], [0.45, 0.53, 0.62], [0.55, 0.57, 0.58], [0.4, 0.5, 0.42]];   // two years in the sun: faded, not electric
 
 /**
  * What hangs on the outside of one of the county's real buildings, by the kind of place it is and the
@@ -394,6 +394,17 @@ export function pushOutside(B, r, wall = null) {
     if (cd && rnd() < 0.18) { const at = room(fronts, 0.65, fy + 1.2, fy + 1.9); if (at) art(at[0], 'keepout', at[1], fy + 1.55, 1, 0.92, (rnd() - 0.5) * 0.08); }
     // ---- mildew on a wall nobody has washed
     if (cd === 2) for (const q of runs) if (q.len > 4 && rnd() < 0.6) { const u = q.a + 1 + rnd() * (q.len - 2), w = 1.6 + rnd() * 1.8; if (clear(q, u - 0.2, u + 0.2, fy + 0.4, fy + 0.6)) blotch(q, u, fy + 0.5 + rnd() * 0.5, w, 1.2 + rnd() * 1.4, MOSS); }
+    // ---- and on any house that has gone without paint: what the rain splashes up off the ground, and
+    // (once nobody is left to clean a gutter) what runs down the wall from the eaves
+    if (cd) for (const q of runs) {
+      let spans = [[q.a + 0.1, q.b - 0.1]];
+      for (const [du] of doorsOn(q)) spans = spans.flatMap(([a, b]) => (du + 0.85 <= a || du - 0.85 >= b ? [[a, b]] : [[a, du - 0.85], [du + 0.85, b]].filter(([p, e]) => e - p > 0.3)));
+      for (const [a, b] of spans) band(q, a, b, fy + 0.2, fy + (cd === 2 ? 1.05 : 0.62), cd === 2 ? [0.66, 0.63, 0.56] : [0.86, 0.84, 0.8]);
+      if (cd === 2) for (let u = q.a + 0.5 + rnd() * 2; u < q.b - 0.5; u += 1.4 + rnd() * 2.6) {
+        const len = 0.5 + rnd() * 1.1, w = 0.2 + rnd() * 0.26;
+        if (!hit(occ.get(q), u - w / 2, u + w / 2, wallTop - len, wallTop)) streak(q, u, wallTop - 0.02, wallTop - len, w, [0.7, 0.68, 0.62]);
+      }
+    }
   } else {
     // ---- anywhere that is not a house: the dirt the rain splashes up a wall, and what it washes down from the roof
     if (cd) for (const q of runs) {
