@@ -43,13 +43,15 @@ import HOMESTEAD from '/shared/data/homestead.json' with { type: 'json' };
 import WORLD_LIVING from '/shared/data/world.json' with { type: 'json' };
 const GOODS = HOMESTEAD.goods;
 // Everything you can carry, stash and trade, in display order.
-const RES_UI = ['cash', 'parts', 'tech', 'salvage', 'ammo', 'rockets', 'wood', 'stone', 'intel', 'seeds', 'corn', 'peanuts', 'cotton', 'fish', 'meat', 'meals', 'honey', 'shine', 'hide'];
+const RES_UI = ['cash', 'parts', 'tech', 'salvage', 'ammo', 'rockets', 'wood', 'stone', 'intel', 'seeds', 'corn', 'peanuts', 'cotton', 'fish', 'meat', 'meals', 'jerky', 'honey', 'shine', 'hide'];
 const RES_LABEL = { parts: 'parts', tech: 'tech', intel: 'intel drives', ammo: 'rounds', salvage: 'salvage', wood: 'wood', stone: 'stone', ...Object.fromEntries(Object.entries(GOODS).map(([k, g]) => [k, g.name])) };
 // In the bag and the stash the goods go in two rows rather than one each: everything you can eat, best
 // first, and the things you sell (or plant).
-const FOOD_GOODS = ['meals', 'corn', 'peanuts', 'honey', 'fish', 'meat'];
+const FOOD_GOODS = ['meals', 'jerky', 'corn', 'peanuts', 'honey', 'fish', 'meat'];
 const TRADE_GOODS = ['seeds', 'cotton', 'shine', 'hide'];
 const GROUPED = new Set([...FOOD_GOODS, ...TRADE_GOODS]);
+// How a locals' camp stands with you, as a colour (name tags, the map, the tracker): no quarrel · told to leave · after you.
+const CAMP_INK = ['#e6dcc3', '#ffc53d', '#ff6b6b'];
 const resText = (r, n) => (r === 'cash' ? `$${n}` : `${n} ${RES_LABEL[r] || r}`);
 
 const $ = (id) => document.getElementById(id);
@@ -257,7 +259,7 @@ resize();
 const state = {
   exposed: new Map(), sensors: [], pings: [], alerts: [], squad: { id: null, members: [], leaderId: null }, invite: null,
   hack: null, aimTargetId: null, houseState: new Map(), termState: new Map(),
-  contracts: [], drops: [], extracts: [], objectives: [], contactMeshes: [], hotZone: null, sirens: new Map(), defMarks: [],
+  contracts: [], drops: [], extracts: [], objectives: [], contactMeshes: [], hotZone: null, sirens: new Map(), defMarks: [], camps: [], localWarn: null,
   ws: null, id: null, map: null, houseId: null, me: null,
   x: 0, z: 0, yaw: 0, pitch: 0, crouch: false, aiming: false, sprint: false,
   keys: new Set(), mouseDown: false, firedThisPress: false, lastShot: 0,
@@ -1518,7 +1520,8 @@ function updateCharacterMesh(g, c, dt) {
     const pistol = gunObj?.userData.archetype === 'sidearm';
     if (pistol) u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.06 + 0.02 * u.aimK, -0.2 + 0.36 * u.aimK, 0.3 + 0.22 * u.aimK);
     else u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.17 + 0.07 * u.aimK, 0.17 * u.aimK, 0.26 - 0.02 * u.aimK);
-    u.gunTilt = pistol ? 0.55 * (1 - u.aimK) : 0;   // (nose down at low ready)
+    // (Nose down at low ready: a pistol always, and the long gun of somebody in a camp who has no quarrel with you.)
+    u.gunTilt = pistol ? 0.55 * (1 - u.aimK) : c.kind === 'local' && c.mood !== 2 ? 0.62 * (1 - u.aimK) : 0;
     // Hit: a flinch, the chest knocked back and twisted for a moment.
     if (c.hp != null) { if (u.lastHp != null && c.hp < u.lastHp - 0.5 && !c.dead) { u.hitAt = now; u.hitSide = Math.random() < 0.5 ? -1 : 1; } u.lastHp = c.hp; }
     gunPose(g, c, now, adt);
@@ -1571,7 +1574,7 @@ function updateCharacterMesh(g, c, dt) {
   if (g.userData.label) {
     const near = camera.position.distanceTo(g.position) < 4;
     g.userData.label.visible = !near;
-    g.userData.bars.visible = !near;
+    g.userData.bars.visible = !near && !(c.kind === 'local' && !c.mood && c.hp >= c.maxHp);   // (no health bar over people you have no quarrel with)
   }
   if (g.userData.bars) {
     g.userData.bars.quaternion.copy(camera.quaternion);
@@ -1632,7 +1635,18 @@ selfMesh.visible = false;
 
 // ------------------------------------------------------------------ loot visuals
 const LOOT_COLORS = { parts: 0xffc53d, ammo: 0x7bd88f, medkit: 0xff5a5a, bag: 0xffffff };
-function lootMesh(kind, hot = false) {
+function lootMesh(kind, hot = false, theirs = false) {
+  if (theirs) {
+    // A camp's stores: a plain wooden crate where they keep it, with a short amber marker so you can find it.
+    const g = new THREE.Group();
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.42, 0.46), new THREE.MeshStandardMaterial({ color: 0x8a6a42, emissive: 0xffa040, emissiveIntensity: 0.12, roughness: 0.9 }));
+    crate.position.y = 0.21;
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.08, 1.3, 8, 1, true), new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending, depthWrite: false }));
+    beam.position.y = 1.05;
+    g.add(crate, beam);
+    scene.add(g);
+    return g;
+  }
   if (hot) {
     // Hot-zone caches are tucked away: a small dark case with a faint orange glint, no beam of light.
     const g = new THREE.Group();
@@ -1846,7 +1860,7 @@ function feedLine(text) {
 // ------------------------------------------------------------------ minimap
 const MM_COLORS = { home: '#9a9186', civic: '#a65f4b', rail: 'rgba(0,0,0,0)', roomwall: '#8a8a86', vehiclebody: '#d6c79a', dam: '#999', scrub: '#55603a', pine: '#1f3a24', boulder: '#6a6560', adobe: '#a88a64', cactus: '#3f6a33', cavewall: '#5a5550', caveroof: 'rgba(0,0,0,0)', rockwall: '#8c7258', logwall: '#5a3d24', plankwall: '#7a5e3e', canopy: 'rgba(0,0,0,0)', jetty: '#7a5e3e', building: '#9aa0a8', warehouse: '#8d939b', farmhouse: '#6b5a44', barn: '#6b3a30', housewall: '#a8774c', crate: '#ff8a2a', tree: '#2c4a26', rock: '#555', car: '#5a3434', cover: '#3a3f44', terminal: '#16c2ff', border: '#000' };
 const mmTerrain = { canvas: null, x: 0, z: 0, span: 1 };
-const MM_HIDE = new Set(['furn', 'yard', 'tree', 'pine', 'scrub', 'bush', 'cactus', 'boulder', 'rock', 'canopy', 'caveroof', 'rail', 'border', 'cover', 'terminal', 'pole', 'fence', 'marker', 'windsock', 'deckslab']);
+const MM_HIDE = new Set(['furn', 'yard', 'encamp', 'tree', 'pine', 'scrub', 'bush', 'cactus', 'boulder', 'rock', 'canopy', 'caveroof', 'rail', 'border', 'cover', 'terminal', 'pole', 'fence', 'marker', 'windsock', 'deckslab']);
 function drawMinimap() {
   const c = $('minimap'), g = c.getContext('2d');
   const R = 100, view = 80;   // metres shown radius
@@ -1954,6 +1968,14 @@ function drawMinimap() {
     if (!c) continue;
     g.fillStyle = c; g.strokeStyle = '#111'; g.lineWidth = 1.5;
     g.beginPath(); g.rect(X(st.x) - 4, Z(st.z) - 4, 8, 8); g.fill(); g.stroke();
+  }
+  // Camps you have come across: the edge of their ground (dashed) and their mark, in the colour of how they stand with you.
+  for (const c of state.camps || []) {
+    const d = Math.hypot(c.x - state.x, c.z - state.z);
+    if ((d - c.r) * k > R) continue;
+    const col = campInk(c);
+    g.save(); g.setLineDash([5, 4]); g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath(); g.arc(X(c.x), Z(c.z), c.r * k, 0, Math.PI * 2); g.stroke(); g.restore();
+    if (d * k < R - 6) icon(c.x, c.z, 'local', col, IS * 0.9);
   }
   if (state.hotZone) {
     const hz = state.hotZone;
@@ -2275,6 +2297,13 @@ function handle(m) {
           rec.mesh.position.set(b.x, ground(b.x, b.z), b.z);
           state.bots.set(b.id, rec);
         }
+        if (!rec && b.kind === 'local') {
+          // A camp's own people (shared/data/locals.json): work clothes, their own guns, nothing military.
+          rec = { mesh: makeCharacter('local', b.name, b.lk) };
+          rec.mesh.position.set(b.x, ground(b.x, b.z), b.z);
+          setCharacterGun(rec.mesh, { a: b.g, m: b.gm, paint: 'factory' });
+          state.bots.set(b.id, rec);
+        }
         if (!rec) {
           rec = { mesh: makeCharacter('bot', b.name || 'Rogue') };
           rec.mesh.position.set(b.x, ground(b.x, b.z), b.z);
@@ -2283,9 +2312,11 @@ function handle(m) {
           state.bots.set(b.id, rec);
         }
         rec.data = { ...b, armor: 0, maxArmor: 0 };
+        // (Their name tag says how they stand with you: plain, told you to leave, or after you.)
+        if (b.kind === 'local') setLabel(rec.mesh.userData.label, b.mood === 2 ? `${b.name} · hostile` : b.mood === 1 ? `${b.name} · leave` : b.name, CAMP_INK[b.mood || 0]);
       }
       for (const [id, rec] of state.bots) if (!m.bots.some((b) => b.id === id)) { releaseCharacter(rec.mesh); state.bots.delete(id); }
-      syncEntities(m.loot, state.loot, (e) => lootMesh(e.kind, e.hot));
+      syncEntities(m.loot, state.loot, (e) => lootMesh(e.kind, e.hot, e.lc));
       syncEntities(m.bags, state.bags, () => lootMesh('bag'));
       // The crew panel refreshes itself once a second, but never under someone's typing.
       if (state.panelOpen && !typingIn($('squadpanel')) && performance.now() - (state.panelDrawn || 0) > 1000) { state.panelDrawn = performance.now(); renderSquadPanel(); }
@@ -2510,6 +2541,12 @@ function handle(m) {
       state.sites = m.sites || [];
       if (m.noClaim) state.noClaim = new Set(m.noClaim);   // businesses, shops and sites: nobody's stash house
       break;
+    case 'locals':   // the camps you have come across: on your map from then on
+      state.camps = m.camps || [];
+      renderTracker();
+      if (state.mapOpen) drawMapCanvas();
+      break;
+    case 'localWarn': localWarned(m); break;
     case 'events':
       state.drops = m.drops;
       state.extracts = m.extracts || [];
@@ -2648,7 +2685,7 @@ function renderIntroSettings(box) {
 const STORY = [
   ['The Annex', "For years the forest south of Bristol hid a federal research annex that wasn't on any map. A private contractor, Halyard Security, ran it: field-testing optical camo, sensor nets and stun weapons, and things they never named."],
   ['The Breach', 'One August night the Annex went dark. By morning, Halyard roadblocks closed every road and boat ramp out of Liberty County. The official word was a chemical leak. Nobody was allowed in to check, and nobody was allowed out.'],
-  ['The Zone', 'Washington declared the county a Restricted Zone and left Halyard in charge. Then the money stopped. Most of Halyard went home. Some stayed, kept the rifles and the gear, and became the Rogues.'],
+  ['The Zone', 'Washington declared the county a Restricted Zone and left Halyard in charge. Then the money stopped. Most of Halyard went home. Some stayed, kept the rifles and the gear, and became the Rogues. The families who never left keep to their own camps out in the woods, and to themselves.'],
   ['Now', 'Two years on, the Line still holds. A Contact in each town pays for proof of what really happened, and for anything that makes the Zone safe enough to reopen. Whoever holds land when it reopens keeps it.'],
 ];
 let storyAt = 0;
@@ -2687,7 +2724,7 @@ function updateHud() {
   $('housestatus').textContent = (me.claim ? `⌂ ${me.claim.name} · Lv${me.claim.level}${me.claim.ruined ? ' · RUIN: rebuild it at the stash' : ''}` : 'No stash house — plant a claim marker')
     + (me.shield ? ` · 🛡 New-player shield until level ${me.shieldLevel}` : '')
     + (unstashedSummary(me) ? ` · ⚠ Not stashed: ${unstashedSummary(me)}` : '');
-  const goodsHud = ['seeds', 'corn', 'peanuts', 'cotton', 'fish', 'meat', 'meals', 'honey', 'shine', 'hide'].filter((g) => me[g] && GOODS[g]).map((g) => `<span><b>${me[g]}</b> ${GOODS[g].name.toLowerCase()}</span>`).join('');
+  const goodsHud = ['seeds', 'corn', 'peanuts', 'cotton', 'fish', 'meat', 'meals', 'jerky', 'honey', 'shine', 'hide'].filter((g) => me[g] && GOODS[g]).map((g) => `<span><b>${me[g]}</b> ${GOODS[g].name.toLowerCase()}</span>`).join('');
   // What you carry, in words. Zeros are left out to keep it short; cash always shows.
   const carried = [[`$${me.cash || 0}`, 'cash'], [me.parts, 'parts'], [me.tech, 'tech'], [me.salvage, 'salvage'], [me.wood, 'wood'], [me.stone, 'stone'], [me.intel, 'intel'], [me.comms, '★ medals']];
   $('resources').innerHTML = carried.filter(([n], i) => i === 0 || n).map(([n, w]) => `<span><b>${n}</b> ${w}</span>`).join('') + goodsHud;
@@ -2698,7 +2735,7 @@ function updateHud() {
 }
 
 function statLine(item) {
-  if (item.kind === 'tool') return `${item.maxDur ? `Condition ${Math.max(0, Math.round((item.dur ?? item.maxDur) / item.maxDur * 100))}% · ` : ''}${TOOLS[item.tool]?.desc || ''}`;
+  if (item.kind === 'tool') return `${item.maxDur ? `Condition ${Math.max(0, Math.round((item.dur ?? item.maxDur) / item.maxDur * 100))}% · ` : ''}${item.desc || TOOLS[item.tool]?.desc || ''}`;
   if (item.kind === 'charge') return CRAFTS.charge.desc;
   if (item.kind === 'marker') return CRAFTS.marker.desc;
   if (item.kind === 'package') return 'Contract crate — deliver to any Contact';
@@ -2788,7 +2825,7 @@ const RES_USE = {
   salvage: 'Stash house upgrades', ammo: 'Rounds for every gun', wood: 'Building (chop trees with a hatchet)', stone: 'Building (mine rocks with a pickaxe)',
   intel: 'Upload at your stash for XP. Lost if you die carrying it.', seeds: 'Plant in a farm plot',
 };
-const RES_ICON = { food: '🍽️', trade: '📦', cash: '💵', parts: '⚙️', tech: '🔌', salvage: '🔩', ammo: '🟡', rockets: '🚀', wood: '🪵', stone: '🪨', intel: '💾', seeds: '🌱', corn: '🌽', peanuts: '🥜', cotton: '☁️', fish: '🐟', meat: '🍖', meals: '🍲', honey: '🍯', shine: '🫙', hide: '🟫' };
+const RES_ICON = { food: '🍽️', trade: '📦', cash: '💵', parts: '⚙️', tech: '🔌', salvage: '🔩', ammo: '🟡', rockets: '🚀', wood: '🪵', stone: '🪨', intel: '💾', seeds: '🌱', corn: '🌽', peanuts: '🥜', cotton: '☁️', fish: '🐟', meat: '🍖', meals: '🍲', honey: '🍯', shine: '🫙', hide: '🟫', jerky: '🥓' };
 const GUN_BADGE = { sidearm: 'PISTOL', smg: 'SMG', carbine: 'RIFLE', dmr: 'DMR', shotgun: 'SHOTGUN', lmg: 'LMG', launcher: 'RPG' };
 const KEY_ICON = { gunsmith: '🛠', intel: '💾', travel: '🗺', takeall: '⬇️', putall: '⬆️', ruin: '🔨', abandon: '⚠️', devgunsmith: '🛠', 'g-all': '⬇️' };
 /** What you carry that you haven't stashed yet, in a few words ("2 items, $40, 30 parts"), or ''. */
@@ -2980,7 +3017,7 @@ function buildInvColumns() {
     col.append(head('Nearby'));
     if (!ground.length) col.append(Object.assign(document.createElement('div'), { className: 'empty', textContent: 'Nothing on the ground within reach. Loot glows with a beam of light: walk up to it.' }));
     const takeAll = ground.length > 1 ? ['Take everything', () => { for (const [, l] of ground) send({ t: 'takeLoot', id: l.id }); }] : null;
-    for (const [, l] of ground) col.append(...invRow(`g-${l.id}`, { lootKind: l.kind, title: `${l.name}${l.amount ? ` ×${l.amount}` : ''}`, tag: lootCategory(l.kind) === 'gear' ? 'Into your backpack' : 'Into your supplies', detail: lootCategory(l.kind) === 'gear' ? 'Goes in your backpack' : 'Goes in your supplies', color: `#${(LOOT_COLORS[l.kind] ?? 0x5a5f68).toString(16).padStart(6, '0')}`, acts: { a: ['Take', () => send({ t: 'takeLoot', id: l.id })], x: takeAll } }));
+    for (const [, l] of ground) col.append(...invRow(`g-${l.id}`, { lootKind: l.kind, title: `${l.name}${l.amount ? ` ×${l.amount}` : ''}`, tag: l.lc && campAt(l.x, l.z)?.n ? 'Theirs: don\'t be seen taking it' : lootCategory(l.kind) === 'gear' ? 'Into your backpack' : 'Into your supplies', detail: `${lootCategory(l.kind) === 'gear' ? 'Goes in your backpack' : 'Goes in your supplies'}${l.lc && campAt(l.x, l.z)?.n ? '. It belongs to the camp: if one of them sees you take it, they all turn on you.' : ''}`, color: `#${(LOOT_COLORS[l.kind] ?? 0x5a5f68).toString(16).padStart(6, '0')}`, acts: { a: ['Take', () => send({ t: 'takeLoot', id: l.id })], x: takeAll } }));
     return;
   }
   col.append(head(`${c.title}${c.cap ? ` · ${c.items.length} of ${c.cap}` : ''}`));
@@ -3371,7 +3408,7 @@ function renderContact() {
   }
   const entries = [
     ...Object.entries(PARTS).filter(([, d]) => d.field).map(([id, d]) => ['part', id, d, `Attachment · ${SLOT_LABELS[d.slot]}`]),
-    ...Object.entries(ARMORS).filter(([, d]) => d.field).map(([id, d]) => ['armor', id, d, `Armor blueprint · ${d.armor} armor`]),
+    ...Object.entries(ARMORS).filter(([, d]) => d.field && !d.found).map(([id, d]) => ['armor', id, d, `Armor blueprint · ${d.armor} armor`]),
     ...Object.entries(PAINTS).filter(([, d]) => d.field).map(([id, d]) => ['paint', id, d, 'Paint']),
     ...Object.entries(FIELD_PERKS).map(([id, d]) => ['perk', id, d, d.desc]),
   ];
@@ -3405,22 +3442,48 @@ function siteHere() {
   return (state.sites || []).find((st) => Math.hypot(st.x - state.x, st.z - state.z) < st.r + 60) || null;
 }
 
+// ---- the locals' camps (the server sends the ones you have come across: `locals`)
+function campInk(c) { return c.mood ? CAMP_INK[c.mood] : c.n ? CAMP_INK[0] : '#8a8f96'; }   // (grey: nobody left there)
+/** The camp whose ground a spot is on (`pad` metres round it too), of the ones you know. */
+function campAt(x, z, pad = 0) { return (state.camps || []).find((c) => Math.abs(c.x - x) < c.r + pad && Math.hypot(c.x - x, c.z - z) < c.r + pad) || null; }
+/** Where a camp stands with you, in a few words. */
+function campStatus(c, short = false) {
+  if (c.mood === 2) return short ? 'hostile' : 'hostile: they shoot on sight';
+  if (c.mood === 1) return 'told you to leave';
+  if (!c.n) return c.state === 'cleared' ? 'empty' : short ? 'nobody left' : 'nobody left: what they kept is there for the taking';
+  const on = Math.hypot(c.x - state.x, c.z - state.z) < c.r;
+  if (short) return on ? 'their ground' : 'close by';
+  return `${on ? 'their ground' : 'their ground ahead'} · ${c.n} about${c.state === 'cleared' ? ' · cleaned out' : ` · ${c.has || c.holds}`}`;
+}
+/** A road for a label: the forest roads are only numbers on the county's sheet. */
+function roadText(n) { return /^\d+[A-Z]?$/.test(n) ? `FR ${n}` : n; }
+/** Told to leave a camp's ground, or the telling is over (you left, they turned on you, or nobody's left to tell you). */
+function localWarned(m) {
+  const w = state.localWarn, now = performance.now();
+  if (m.off) { if (w?.camp === m.camp) state.localWarn = null; return; }
+  if (m.more) { if (w?.camp === m.camp) { w.until = now + m.ms; w.more = true; } return; }
+  if (m.hurry) { if (w?.camp === m.camp) { Object.assign(w, { text: m.text, until: now + m.ms, total: m.ms }); sfx.ping(true); } return; }   // still coming: their last word
+  state.localWarn = { camp: m.camp, by: m.by, who: m.who, text: m.text, until: now + m.ms, total: m.ms, x: m.x, z: m.z, r: m.r, more: false };
+  sfx.ping(true);
+}
 /** Active contracts shown under the kill feed. */
 function renderTracker() {
   const el = $('tracker');
   if (document.body.classList.contains('touchui')) {
     const z = state.hotZone, now = Date.now();
     const c = state.contracts[0];
-    const here = siteHere();
+    const here = siteHere(), camp = campAt(state.x, state.z, 40);
     el.innerHTML = carryingHot() ? '<div class="hotc carry">🔥 Hot loot: get it home</div>'
       : here ? `<div class="sitec ${here.state}">${SITES.kinds[here.kind].icon} ${here.name} · ${siteStatus(here)}</div>`
+      : camp ? `<div class="campc m${camp.mood}">${camp.icon} ${camp.name} · ${campStatus(camp, true)}</div>`
       : annexLive() && (state.annex.open || !z) ? `<div class="hotc axc">${annexLine(true)}</div>`
       : z ? `<div class="hotc">🔥 ${z.name.replace(/ \(.*\)$/, '')} · ${distText(Math.hypot(z.x - state.x, z.z - state.z))} · ${z.open ? 'closes' : 'opens'} ${mmss((z.open ? z.closesAt : z.opensAt) - now)}</div>`
         : c ? `<div>★ ${CONTRACT_TYPES[c.type].name} <span>${distText(Math.hypot(c.x - state.x, c.z - state.z))}</span></div>` : '';
     return;
   }
-  const here = siteHere();
+  const here = siteHere(), camp = campAt(state.x, state.z, 40);
   el.innerHTML = (here ? `<div class="sitec ${here.state}">${SITES.kinds[here.kind].icon} ${here.name} <span>${siteStatus(here)}</span></div>` : '') +
+    (camp ? `<div class="campc m${camp.mood}">${camp.icon} ${camp.name} <span>${campStatus(camp)}</span></div>` : '') +
     (state.hotZone ? `<div class="hotc">${hotZoneLine()}</div>` : '') +
     (annexLive() ? `<div class="hotc axc">${annexLine()}</div>` : '') +
     (carryingHot() ? '<div class="hotc carry">🔥 You carry hot loot: everyone sees you every 30 s. Get it home or fly it out.</div>' : '') +
@@ -3634,6 +3697,11 @@ function drawMapCanvas() {
   for (const st of state.sites || []) {
     const c = siteColor(st, Date.now()) || '#ff3b3b';
     markers.push({ x: st.x, z: st.z, icon: 'site', color: c, size: st.kind === 'prison' ? 9 : 7, label: `${SITES.kinds[st.kind].icon} ${st.name.replace('Correctional Institution', 'Prison')}${st.state === 'stocked' ? '' : st.state === 'alarm' ? ' · 🚨 ALARM' : ' · cleared'}`, labelMin: st.kind === 'prison' || st.kind === 'hospital' ? 0 : 0.08 });
+  }
+  for (const c of state.camps || []) {
+    const col = campInk(c);
+    markers.push({ x: c.x, z: c.z, kind: 'ring', radius: c.r, color: col });
+    markers.push({ x: c.x, z: c.z, icon: 'local', color: col, size: 6, label: `${c.icon} ${c.name}${c.off ? ` off ${roadText(c.off)}` : ''}${c.mood === 2 ? ' · hostile' : !c.n ? ' · nobody left' : c.state === 'cleared' ? ' · cleaned out' : ''}` });
   }
   for (const lz of map.landingZones) markers.push({ x: lz.x, z: lz.z, icon: 'lz', color: lit.has(lz.id) ? '#ff7a1a' : null, size: lzPick ? 6 : 4, highlight: lit.has(lz.id), label: lzPick ? lz.name.split(' (')[0] : '', labelMin: 0 });
   for (const ct of state.contracts) markers.push({ x: ct.x, z: ct.z, icon: 'contract', size: 7, label: CONTRACT_TYPES[ct.type].name });
@@ -3937,7 +4005,7 @@ function renderGunsmith() {
       else blueprint(slotsEl, a.label, a, k, 'build', k);
     }
     colHead(opts, 'Armor');
-    for (const [k, a] of Object.entries(ARMORS)) blueprint(opts, `${a.name} (armor ${a.armor})`, a, k, 'buildArmor', k);
+    for (const [k, a] of Object.entries(ARMORS)) if (!a.found) blueprint(opts, `${a.name} (armor ${a.armor})`, a, k, 'buildArmor', k);
     return;
   }
   $('gsTitle').textContent = item.name;
@@ -4501,7 +4569,7 @@ function aimPoint() {
     if (!c || c.dead) return;
     const b = characterBounds(c.x, c.z, c.crouch, ground(c.x, c.z), c.prone);
     const t = rayBox(o.x, o.y, o.z, d.x, d.y, d.z, b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ);
-    if (t > minT && t < best) { best = t; state.aimTargetId = c.sq ? null : c.id; state.aimFoe = !c.sq && !c.animal && !c.npc; }
+    if (t > minT && t < best) { best = t; state.aimTargetId = c.sq ? null : c.id; state.aimFoe = !c.sq && !c.animal && !c.npc && !(c.kind === 'local' && c.mood !== 2); }
   };
   state.aimFoe = false;
   for (const [, r] of state.players) test(r.data);
@@ -4686,7 +4754,10 @@ function nearestInteractable() {
     const d = Math.hypot(dk.x - state.x, dk.z - state.z) - 0.4;
     if (d < 2.5) consider(Math.max(0, d - 1), `⚓ ${dk.name}: buy a boat, repairs, river freight`);
   }
-  for (const [, l] of state.loot) consider(Math.hypot(l.data.x - state.x, l.data.z - state.z), `Pick up ${l.data.name}${l.data.amount ? ` (+${l.data.amount})` : ''}`);
+  for (const [, l] of state.loot) {
+    const theirs = l.data.lc && campAt(l.data.x, l.data.z)?.n;   // a camp's stores, with its people still about
+    consider(Math.hypot(l.data.x - state.x, l.data.z - state.z), `${theirs ? 'Take' : 'Pick up'} ${l.data.name}${l.data.amount ? ` (+${l.data.amount})` : ''}${theirs ? ' · theirs: seen taking it and the camp turns on you' : ''}`);
+  }
   for (const [, b] of state.bags) consider(Math.hypot(b.data.x - state.x, b.data.z - state.z), `Search ${b.data.label}`);
   for (const [id, ready] of state.termState) { const t = state.map.terminals[id]; consider(Math.hypot(t.x - state.x, t.z - state.z), ready ? 'Hack terminal (stand still 5s) — intel + tech' : 'Terminal rebooting'); }
   for (const c of state.map.contacts) if (Math.abs(c.x - state.x) < 5 && Math.abs(c.z - state.z) < 5) consider(Math.hypot(c.x - state.x, c.z - state.z) - 0.8, `Talk to ${c.name} — contracts & field gear`);
@@ -4695,7 +4766,7 @@ function nearestInteractable() {
     if (!c || c.dead || c.kind === 'merchant' || c.kind === 'settler' || c.kind === 'trader') continue;   // traders are for trading
     const d = Math.hypot(c.x - state.x, c.z - state.z);
     if (d > 2.2) continue;
-    if (c.stun || c.downed) consider(d - 2, `⚡ Data hack ${c.name} (2s) — ${state.bots.has(c.id) ? 'reveals Rogues nearby' : 'lights up their whole crew + their stash'}`);
+    if (c.stun || c.downed) { if (c.kind !== 'local') consider(d - 2, `⚡ Data hack ${c.name} (2s) — ${state.bots.has(c.id) ? 'reveals Rogues nearby' : 'lights up their whole crew + their stash'}`); }   // (a logger carries nothing to hack)
     else if (d <= 1.6) {
       const fx = Math.sin(c.yaw || 0), fz = Math.cos(c.yaw || 0), dot = (fx * (state.x - c.x) + fz * (state.z - c.z)) / (d || 1);
       if (dot < -0.35) consider(d - 1.5, `✊ Takedown ${c.name} — stun them`);
@@ -4860,7 +4931,7 @@ function drawMarkers() {
     }
     for (const [id, r] of [...state.players, ...state.bots]) {
       const c = r.data;
-      if (!c || c.sq || c.dead || !c.stun || Math.hypot(c.x - state.x, c.z - state.z) > 60) continue;
+      if (!c || c.sq || c.dead || !c.stun || c.kind === 'local' || Math.hypot(c.x - state.x, c.z - state.z) > 60) continue;
       marker(`z${id}`, 'objective', `⚡ STUNNED — hack (${glyph('E')})`, new THREE.Vector3(c.x, ground(c.x, c.z) + 2.4, c.z));
     }
     for (const [id, r] of state.players) {
@@ -4917,6 +4988,22 @@ function drawMarkers() {
     dt.hidden = !touchy;
     dt.querySelector('[data-down="patch"]').hidden = !state.me.selfRevive || !!state.hack;
   } else { dbar.hidden = true; $('downtouch').hidden = true; }
+  // Told to leave a camp's ground: who said it, what they said, and the count. Top of the screen, clear of you.
+  const lb = $('localbar'), lw = state.localWarn;
+  if (lw && state.me && !state.me.dead) {
+    const left = (lw.until - performance.now()) / 1000;
+    if (left < -2) { state.localWarn = null; lb.hidden = true; }   // (the server says when it's over; this is only in case that never comes)
+    else {
+      const edge = Math.max(0, lw.r - Math.hypot(state.x - lw.x, state.z - lw.z)), secs = Math.max(0, Math.ceil(left));
+      const sig = `${lw.camp}|${lw.text}|${secs}|${Math.round(edge / 3)}|${lw.more ? 1 : 0}`;
+      if (lb.hidden || lb.dataset.sig !== sig) {
+        lb.hidden = false; lb.dataset.sig = sig;
+        lb.classList.toggle('late', left < 3);
+        lb.innerHTML = `<b>${esc(lw.who)}:</b> “${esc(lw.text)}”<br><small>${edge > 0.5 ? `Leave their ground: <b>${secs} s</b> · ${distText(edge)} to the edge${lw.more ? ' · keep going' : ''}` : 'You are off their ground: keep going'}</small><div><i></i></div>`;
+      }
+      lb.querySelector('i').style.width = `${Math.max(0, Math.min(100, left * 1000 / lw.total * 100)).toFixed(1)}%`;
+    }
+  } else if (!lb.hidden) lb.hidden = true;
   // Extraction countdown for anyone near a flare.
   const xb = $('extractbar');
   const ex = state.extracts.find((e) => Math.hypot(e.x - state.x, e.z - state.z) < EXTRACT.radius * 3);
@@ -7041,7 +7128,7 @@ function updateTouchLoot() {
   near.sort((a, b) => a[0] - b[0]);
   const now = performance.now(), packFull = me.inv.pack.length >= (state.packSize || 24);
   for (const [d, l] of near) {
-    if (d > 2.2 || l.hot || !tset.autoPick[lootCategory(l.kind)] || (packFull && LOOT_PACK.has(l.kind))) continue;   // hot loot is always a choice
+    if (d > 2.2 || l.hot || l.lc || !tset.autoPick[lootCategory(l.kind)] || (packFull && LOOT_PACK.has(l.kind))) continue;   // hot loot is always a choice
     if (now - (lootTried.get(l.id) || 0) < 1500) continue;
     lootTried.set(l.id, now);
     send({ t: 'takeLoot', id: l.id, auto: 1 });
@@ -7096,7 +7183,7 @@ function updateAimAssist(dt) {
     if (a < bestA) { bestA = a; best = { x: p.x, y: p.y + h, z: p.z, L }; }
   };
   for (const [, r] of state.players) consider(r.data, r.mesh);
-  for (const [, r] of state.bots) if (!r.animal && !NOT_FOES.has(r.data?.kind)) consider(r.data, r.mesh);
+  for (const [, r] of state.bots) if (!r.animal && !NOT_FOES.has(r.data?.kind) && !(r.data?.kind === 'local' && r.data.mood !== 2)) consider(r.data, r.mesh);   // (a camp's people only once they're after you)
   if (best) {   // only someone you could actually hit: nothing solid in between
     const dir = new THREE.Vector3(best.x - E.x, best.y - E.y, best.z - E.z).normalize();
     const wall = Math.min(rayAgainstBoxes(E.x, E.y, E.z, dir.x, dir.y, dir.z, solidsAlongRay(E.x, E.z, dir.x, dir.z, best.L), best.L).t, state.map.terrain.ray(E.x, E.y, E.z, dir.x, dir.y, dir.z, best.L));

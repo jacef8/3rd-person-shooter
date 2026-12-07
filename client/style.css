@@ -297,6 +297,25 @@ input { -webkit-user-select: text; user-select: text; }
 body.building #gadgets { display: none; }
 #extractbar { position: absolute; top: 72px; left: 50%; transform: translateX(-50%); padding: 6px 14px; background: var(--danger-surface); border: 1px solid var(--danger); color: var(--ink); font-size: 13px; text-align: center; }
 #extractbar b { color: var(--danger); letter-spacing: 0.08em; }
+/* Told to leave a camp's ground: the count, top of the screen (never over your character). */
+#localbar { position: absolute; top: 72px; left: 50%; transform: translateX(-50%); max-width: min(560px, 62vw); box-sizing: border-box; padding: 8px 16px 10px; background: var(--surface); border: 1px solid #ffc53d; border-left: 4px solid #ffc53d; border-radius: 10px; color: var(--ink); font-size: 15px; line-height: 1.35; text-align: center; }
+#localbar > b { color: #ffc53d; }
+#localbar small { font-size: 13px; color: var(--ink-2); }
+#localbar small b { color: var(--ink); font-variant-numeric: tabular-nums; }
+#localbar div { height: 5px; margin-top: 6px; background: rgba(255,255,255,0.14); border-radius: 3px; overflow: hidden; }
+#localbar i { display: block; height: 100%; background: #ffc53d; }
+#localbar.late { border-color: #ff6b6b; } #localbar.late > b { color: #ff6b6b; } #localbar.late i { background: #ff6b6b; }
+body:has(#extractbar:not([hidden])) #localbar { top: 128px; }
+body.touchui #localbar { top: 40px; max-width: 46vw; padding: 5px 12px 7px; font-size: 13px; }
+body.touchui #localbar small { font-size: 12px; }
+body.scoped #localbar { top: 12px; }
+/* (Messages drop below the count while it shows, so neither covers the other.) */
+body:has(#localbar:not([hidden])) #toasts { top: max(18%, 160px); }
+body.touchui:has(#localbar:not([hidden])) #toasts { top: max(24%, 112px); }
+#tracker .campc { color: #e6dcc3; font-weight: 700; }
+#tracker .campc.m1 { color: #ffc53d; }
+#tracker .campc.m2 { color: #ff6b6b; }
+#tracker .campc span { color: inherit; opacity: 0.85; font-weight: 600; }
 #extractbar.out { animation: xblink 0.6s steps(2) infinite; border-color: var(--gold); }
 @keyframes xblink { 50% { background: rgba(120,60,0,0.75); } }
 #downbar { position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%); padding: 10px 18px; background: var(--danger-surface); border: 1px solid var(--danger); color: var(--ink); font-size: 15px; text-align: center; }

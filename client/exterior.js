@@ -22,8 +22,8 @@ const IRON = [0.13, 0.13, 0.14], LENS = [0.93, 0.9, 0.78], METER = [0.6, 0.61, 0
 const CANS = [[0.16, 0.3, 0.2], [0.25, 0.26, 0.28], [0.18, 0.24, 0.36]], AC = [0.78, 0.77, 0.72], GRILLE = [0.4, 0.4, 0.39];
 const BRICKS = [[0.56, 0.3, 0.24], [0.5, 0.27, 0.22], [0.62, 0.38, 0.3], [0.45, 0.25, 0.2]];
 const BARN_TRIM = [0.9, 0.89, 0.85], RAIL = [0.16, 0.16, 0.17], ROLLUP = [0.74, 0.75, 0.74], RIB = [0.55, 0.56, 0.56], BOLLARD = [0.86, 0.7, 0.14];
-const RUST = [0.45, 0.27, 0.18], WOODS = [[0.5, 0.38, 0.24], [0.42, 0.31, 0.2], [0.56, 0.44, 0.3], [0.36, 0.27, 0.18]], PALLET = [0.62, 0.5, 0.34];
-const PAPERS = [[0.16, 0.26, 0.5], [0.6, 0.16, 0.14], [0.82, 0.68, 0.16]], BINS = [[0.2, 0.27, 0.22], [0.22, 0.23, 0.25], [0.3, 0.2, 0.14]], DRUMS = [[0.16, 0.26, 0.46], [0.5, 0.14, 0.12], [0.12, 0.12, 0.13], [0.68, 0.56, 0.16]];
+const RUST = [0.45, 0.27, 0.18], WOODS = [[0.5, 0.38, 0.24], [0.42, 0.31, 0.2], [0.56, 0.44, 0.3], [0.36, 0.27, 0.18]], PALLET = [0.62, 0.5, 0.34], SPLIT = [0.74, 0.61, 0.42];
+const PAPERS = [[0.16, 0.26, 0.5], [0.6, 0.16, 0.14], [0.82, 0.68, 0.16]], BINS = [[0.2, 0.27, 0.22], [0.22, 0.23, 0.25], [0.3, 0.2, 0.14]], DRUMS = [[0.16, 0.26, 0.46], [0.5, 0.14, 0.12], [0.12, 0.12, 0.13], [0.58, 0.49, 0.2]];
 const DUMP = [[0.14, 0.3, 0.2], [0.16, 0.22, 0.4], [0.36, 0.2, 0.14]], WHITE = [0.9, 0.9, 0.88], CONC = [0.62, 0.61, 0.58], TYRE = [0.1, 0.1, 0.11];
 const mix = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 const mul = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
@@ -114,12 +114,15 @@ export function pushYard(B, b) {
       P(0, 0, yc + r - 0.03, 0.14, 0.2, 0.2, mul(c, 0.82));
       break;
     }
-    case 'woodpile': {   // split firewood stacked between two posts
-      for (const k of [-1, 1]) P(k * (L / 2 - 0.04), 0, DOWN, 1.05 - DOWN, 0.07, 0.07, WOODS[3]);
-      const rows = cd === 2 ? 3 : 5;
+    case 'woodpile': {   // split firewood stacked between two posts: its cut ends are what you see, each a little in or out of the face
+      for (const k of [-1, 1]) P(k * (L / 2 - 0.04), 0, DOWN, 1.08 - DOWN, 0.07, 0.07, WOODS[3]);
+      const rows = cd === 2 ? 3 : 6, rh = 0.165;
       for (let i = 0; i < rows; i++) {
-        const n = 3 + ((s >> i) & 1), w = (L - 0.2) / n;
-        for (let j = 0; j < n; j++) { const k = hash(s + i * 31 + j * 7); P(-L / 2 + 0.1 + w * (j + 0.5), ((k % 5) - 2) * 0.012, i * 0.19 + (i ? 0 : DOWN), 0.18 - (i ? 0 : DOWN), w - 0.02, D - 0.06 - (k % 3) * 0.03, mul(WOODS[k % WOODS.length], 0.9 + (k % 4) * 0.06), i > 0); }
+        const n = 8 + ((s >> i) & 1), w = (L - 0.2) / n;
+        for (let j = 0; j < n; j++) {
+          const k = hash(s + i * 31 + j * 7), c = k % 8 === 0 ? mul(WOODS[0], 0.92) : mul(SPLIT, 0.76 + (k % 7) * 0.04);   // (the odd one bark side out)
+          P(-L / 2 + 0.1 + w * (j + 0.5), ((k % 5) - 2) * 0.012, i * rh + (i ? 0 : DOWN), rh - (i ? 0 : DOWN), w, D - 0.05 - (k % 4) * 0.04, c);
+        }
       }
       break;
     }

@@ -31,6 +31,7 @@ for (let r = 2600; r < 9000 && !spot; r += 150) for (let k = 0; k < 24 && !spot;
   const stand = { x, z: z + 2.6 };
   if (placementProblem(world, 'hideout', x, z, 0, stand)) continue;
   if (map.grid.near(x, z + 2.6, 2).length || map.grid.near(x, z, 5).length) continue;
+  if (map.locals.some((c) => Math.hypot(c.x - x, c.z - z) < c.r + 200)) continue;   // (not on a locals' camp's ground, nor beside it: nobody builds there)
   spot = { x, z };
 }
 

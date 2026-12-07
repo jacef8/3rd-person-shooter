@@ -52,6 +52,11 @@
     "hide": {
       "name": "gator hide",
       "icon": "🐊"
+    },
+    "jerky": {
+      "name": "venison jerky",
+      "icon": "🥓",
+      "food": 30
     }
   },
   "hunger": {

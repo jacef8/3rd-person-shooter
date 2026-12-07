@@ -6,9 +6,9 @@
 //
 //   clear (most of the time) · cloudy · rain · thunderstorm (rain, lightning, thunder)
 import * as THREE from 'three';
+import { DAY_MS, timeOfDay } from '../shared/clock.js';
 
-export const DAY_MS = 120 * 60 * 1000;
-const DAYLIGHT = 0.75;   // share of the real-time cycle the sun is up
+export { DAY_MS };
 const WEATHER_MS = 4 * 60 * 1000, BLEND_MS = 60 * 1000, SPELL_CHANCE = 0.12;
 const WEATHERS = {
   //        share  clouds dens  sun   sky   rain fog     label        (share: among the spells)
@@ -53,9 +53,7 @@ function weatherAt(w) {
 export function worldClock(now = Date.now()) {
   const o = globalThis.__dzClock;   // (tests: { t, weather })
   if (o) return { t: o.t, weather: o.weather, prev: o.weather, blend: 1 };
-  // Real time through the cycle: the first three-quarters is 6 AM to 6 PM, the rest the night.
-  const r = ((now % DAY_MS) + DAY_MS) % DAY_MS / DAY_MS;
-  const t = r < DAYLIGHT ? 0.25 + (r / DAYLIGHT) * 0.5 : (0.75 + ((r - DAYLIGHT) / (1 - DAYLIGHT)) * 0.5) % 1;
+  const t = timeOfDay(now);   // (shared/clock.js: the server reads the same clock)
   const w = Math.floor(now / WEATHER_MS), into = now - w * WEATHER_MS;
   const cur = weatherAt(w), next = weatherAt(w + 1), left = WEATHER_MS - into;
   // Fade in at the start of a window; a spell fades back out in its last minute.

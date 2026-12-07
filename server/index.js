@@ -49,6 +49,8 @@ import ANNEX from '../shared/data/annex.json' with { type: 'json' };
 import LIVING from '../shared/data/world.json' with { type: 'json' };
 import RIVER_DATA from '../shared/data/river.json' with { type: 'json' };
 import PAWN from '../shared/data/pawn.json' with { type: 'json' };
+import LOCALS from '../shared/data/locals.json' with { type: 'json' };
+import { timeOfDay, darkness } from '../shared/clock.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8080);
@@ -60,7 +62,7 @@ const WORLD_NAME = process.env.WORLD_NAME || 'Bristol';
 const TICK_HZ = 20;
 const SNAPSHOT_EVERY = 2;              // 10 Hz
 const INTEREST = 320;                  // metres: what each client is told about
-const AMBIENT_BOTS = Number(process.env.BOTS ?? 12);   // roaming rogues kept around each active player (in squads)
+const AMBIENT_BOTS = Number(process.env.BOTS ?? COMBAT.bots.ambient ?? 6);   // roaming rogues kept around each active player (in squads)
 const BOT_ACTIVE_RANGE = 450;
 // Testing kit, for the developer's own test character only (the player named KIT_NAME; set
 // DEV_KIT=0 to turn it off altogether): one of every gun and armor, flares, charges, tools, top
@@ -402,9 +404,11 @@ function starterLoadout() {
 }
 const WEAR = RAIDS.toolWear;
 const makeTool = (tool) => ({ id: uid('t'), kind: 'tool', tool, name: TOOLS[tool].name, ...(WEAR[tool] ? { dur: WEAR[tool], maxDur: WEAR[tool] } : {}) });
+/** The one of that kind of tool in the pack that does the most work (a logger's felling axe before a hatchet). */
+const bestTool = (p, tool) => p.inv.pack.filter((i) => i.kind === 'tool' && i.tool === tool).sort((a, b) => (b.gain || 1) - (a.gain || 1))[0];
 /** Hatchets and pickaxes wear out: raid hits and harvests use them up, and at 0 they break. */
 function wearTool(p, tool, n) {
-  const it = p.inv.pack.find((i) => i.kind === 'tool' && i.tool === tool);
+  const it = bestTool(p, tool);
   if (!it || !WEAR[tool]) return;
   it.maxDur ??= WEAR[tool]; it.dur ??= it.maxDur;
   it.dur -= n;
@@ -599,7 +603,7 @@ function award(p, amount, reason, share = false) {
   dirty(p);
 }
 
-const PERSIST = ['deaths', 'diedAt', 'deathSpot', 'crewDropAt', 'shieldOff', 'selfReviveAt', 'name', 'x', 'z', 'yaw', 'hp', 'armor', 'inv', 'ammo', 'mags', 'active', 'dead', 'kills', 'xp', 'comms', 'field', 'discovered', 'contracts', 'needsDeploy', 'food', 'hotLoose', 'look', 'secured', 'buildXpWin', 'tut', 'annexIntel', ...RESOURCES];
+const PERSIST = ['deaths', 'diedAt', 'deathSpot', 'crewDropAt', 'shieldOff', 'selfReviveAt', 'name', 'x', 'z', 'yaw', 'hp', 'armor', 'inv', 'ammo', 'mags', 'active', 'dead', 'kills', 'xp', 'comms', 'field', 'discovered', 'contracts', 'needsDeploy', 'food', 'hotLoose', 'look', 'secured', 'buildXpWin', 'tut', 'annexIntel', 'campsSeen', ...RESOURCES];
 function persistCharacter(p) { db.characters[p.token] = { ...Object.fromEntries(PERSIST.map((k) => [k, p[k]])), awayLog: db.characters[p.token]?.awayLog || [] }; }
 
 // ---------------------------------------------------------------- networking helpers
@@ -1337,6 +1341,452 @@ function tickSites(now) {
   if (changed) sendSites();
 }
 for (const s of sites) stockSite(s);
+// ---- locals: the camps out in the country (shared/data/locals.json; shared/world.js puts them on the map)
+// Each camp keeps to its own ground. Step onto it and whoever sees you tells you, once, to leave: stay
+// past the count, crowd one of them, fire a shot there, hurt one, or be seen taking from their stores,
+// and the whole camp turns on you until you have been gone a while. Leave when told and nothing happens.
+// What a camp holds lies by its fire: take it unseen and nobody is the wiser.
+const LOCALS_ON = process.env.LOCALS !== '0';
+const LOCALS_CALM = process.env.LOCALS_CALM === '1';   // (for taking pictures: they go about their day and mind nobody)
+// (How long a grudge, a restock and a regroup take: shortened by tests.)
+const LOCAL_MS = { hostile: Number(process.env.LOCALS_HOSTILE_MS || LOCALS.hostileMs), restock: process.env.LOCALS_RESTOCK_MS ? [Number(process.env.LOCALS_RESTOCK_MS), Number(process.env.LOCALS_RESTOCK_MS)] : LOCALS.restockMs, regroup: Number(process.env.LOCALS_REGROUP_MS || LOCALS.regroupMs) };
+const localCamps = (LOCALS_ON ? map.locals || [] : []).map((c) => ({ ...c, K: LOCALS.kinds[c.kind], key: `${Math.round(c.x)},${Math.round(c.z)}`,
+  state: 'stocked', loot: [], members: [], dogs: [], gone: new Set(), dogsLost: 0, lastLossAt: 0, awake: false, lastNear: 0, restockAt: 0, mood: new Map(), alert: null, watch: null }));
+const campById = new Map(localCamps.map((c) => [c.id, c]));
+if (localCamps.length) console.log(`${localCamps.length} locals' camps: ${Object.keys(LOCALS.kinds).map((k) => `${localCamps.filter((c) => c.kind === k).length} ${k}`).join(', ')}`);
+const capFirst = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+/** The camp whose ground (and `pad` metres round it) a point is on. */
+const campAt = (x, z, pad = 0) => localCamps.find((c) => Math.abs(x - c.x) < c.r + pad && Math.hypot(x - c.x, z - c.z) < c.r + pad) || null;
+/** How dark it is, 0..1 (NIGHT=0 or 1 pins it, for tests). */
+const nightNow = (now) => (process.env.NIGHT != null ? Number(process.env.NIGHT) : darkness(timeOfDay(now)));
+const localAlive = (c) => c.members.map((id) => bots.get(id)).filter((b) => b && !b.dead);
+const campDogs = (c) => c.dogs.map((id) => bots.get(id)).filter((b) => b && !b.dead);
+const campHates = (c, p, now) => (c.mood.get(p.token)?.hostileUntil || 0) > now;
+/** 0: no quarrel with this player. 1: told to leave, and counting. 2: they shoot on sight. */
+const moodCode = (c, p, now) => { const m = c.mood.get(p.token); return !m ? 0 : m.hostileUntil > now ? 2 : m.graceEnd ? 1 : 0; };
+const moodOf = (c, p) => { let m = c.mood.get(p.token); if (!m) c.mood.set(p.token, m = { graceEnd: 0, graceMax: 0, warnedAt: 0, warns: 0, lastWarnAt: 0, outSince: 0, dLast: 0, by: null, hostileUntil: 0, harmAt: 0 }); return m; };
+/** Well off their ground, with nothing done to them lately: somebody like that they see off, and no more than that. */
+const campLetsGo = (c, p, now) => Math.hypot(p.x - c.x, p.z - c.z) > c.r + LOCALS.letGoM && now - (c.mood.get(p.token)?.harmAt || 0) > LOCALS.grudgeMs;
+const campView = (c, p, now) => ({ id: c.id, kind: c.kind, name: c.name, icon: c.K.icon, x: Math.round(c.x), z: Math.round(c.z), r: c.r, ...(c.off ? { off: c.off } : {}), holds: c.K.holds, has: c.K.has || c.K.holds, people: c.K.people,
+  state: c.state, mood: moodCode(c, p, now), n: c.awake ? localAlive(c).length : c.K.members - c.gone.size });
+/** A player's own list: the camps they have come across (on their map from then on). */
+function sendLocals(p) {
+  if (!localCamps.length || !p.ws) return;
+  const seen = new Set(p.campsSeen || []), now = Date.now();
+  send(p.ws, { t: 'locals', camps: localCamps.filter((c) => seen.has(c.key)).map((c) => campView(c, p, now)) });
+}
+const campChanged = (c) => { for (const p of players.values()) if (p.campsSeen?.includes(c.key)) sendLocals(p); };
+/** Coming within sight of a camp for the first time: what it is and what its people keep. */
+function seeCamps(p) {
+  if (!localCamps.length || p.air) return;
+  for (const c of localCamps) {
+    if (Math.abs(c.x - p.x) > LOCALS.seenWithin || Math.abs(c.z - p.z) > LOCALS.seenWithin || Math.hypot(c.x - p.x, c.z - p.z) > LOCALS.seenWithin) continue;
+    if ((p.campsSeen ??= []).includes(c.key)) continue;
+    p.campsSeen.push(c.key);
+    toast(p, `${c.K.icon} ${c.K.name} close by. ${capFirst(c.K.people)} keep ${c.K.holds}. Step on their ground and they'll tell you once to leave.`);
+    sendLocals(p);
+  }
+}
+/** How far one of a camp's people makes out a player: less of one crouched or flat, at their back, or out in the dark. */
+function localSight(c, b, p, now, alert) {
+  const S = LOCALS.stealth;
+  let s = c.K.tactics.sight * (alert ? S.alert : 1);
+  if (now - (p.lastShot || 0) < 2000 && !stats(p)?.suppressed) return s * 1.3;   // (a muzzle flash shows)
+  if (p.prone) s *= S.prone; else if (p.crouch) s *= S.crouch;
+  if (!alert && behind(p, b)) s *= S.behind;
+  const dark = nightNow(now);
+  if (dark > 0 && Math.hypot(p.x - c.x, p.z - c.z) > S.fireLightM) s *= 1 - (1 - S.night) * dark;
+  return camoActive(p) ? Math.min(s, 6) : s;
+}
+const localSees = (b, p) => lineOfSight(b.x, gy(b) + STAND_EYE, b.z, p.x, gy(p) + (p.prone ? 0.35 : p.crouch ? 0.9 : 1.3), p.z);
+/** Whichever of a camp's people can see a player right now (not `except`), or null. A camp dog near enough has their scent. */
+function localWitness(c, p, now, except = null) {
+  const alert = campHates(c, p, now), folk = localAlive(c).filter((b) => b !== except && !isStunned(b, now));
+  let best = null, bd = Infinity;
+  for (const b of folk) {
+    const d = Math.hypot(p.x - b.x, p.z - b.z);
+    if (d < bd && d <= localSight(c, b, p, now, alert) && localSees(b, p)) { best = b; bd = d; }
+  }
+  if (!best && folk.length && campDogs(c).some((g) => g !== except && Math.hypot(g.x - p.x, g.z - p.z) < LOCALS.stealth.dogNose)) best = folk[0];
+  return best;
+}
+const ANGRY = {
+  stayed: (c) => `${capFirst(c.K.people)} told you once. They're done talking: get clear of their ground.`,
+  shot: (c) => `Gunfire on their ground: ${c.K.people} are coming for you.`,
+  hurt: (c) => `You drew blood: ${c.K.people} will shoot you on sight.`,
+  theft: (c) => `They saw you take it: ${c.K.people} want it back.`,
+};
+/** The camp turns on a player (and the crew with them on its ground) until they've been gone hostileMs. */
+function campAngry(c, p, why, now = Date.now()) {
+  if (!p || p.isBot || !localAlive(c).length) return;
+  for (const q of players.values()) {
+    if (q.dead || (q !== p && !(sameSquad(p, q) && Math.hypot(q.x - c.x, q.z - c.z) < c.r + 60))) continue;
+    const m = moodOf(c, q), was = m.hostileUntil > now;
+    Object.assign(m, { hostileUntil: now + LOCAL_MS.hostile, graceEnd: 0, outSince: 0 });
+    if (q === p && (why === 'shot' || why === 'hurt')) m.harmAt = now;   // (no letting that one run: campLetsGo)
+    if (was) continue;
+    send(q.ws, { t: 'localWarn', camp: c.id, off: 1, hostile: 1 });
+    toast(q, q === p ? ANGRY[why](c) : `${p.name} set ${c.K.people} off: they're after your whole crew.`);
+    sendLocals(q);
+  }
+  // Nobody fires the instant it turns: each brings a gun up in their own time (sooner if they were shot at).
+  if (!c.alert || now - c.alert.at > 5000) {
+    const [lo, hi] = why === 'shot' || why === 'hurt' ? LOCALS.drawProvokedMs : LOCALS.drawMs;
+    localAlive(c).forEach((b, i) => { b.nextShot = Math.max(b.nextShot || 0, now + lo + Math.random() * (hi - lo) + i * 300); b.aimUntil = now + 3000; });
+  }
+  c.alert = { x: p.x, z: p.z, at: now };
+  c.watch = null;
+}
+/** A shot was fired (`range`: how far it carries). Fired on a camp's ground where its people can hear it, that is that. */
+function localsHear(shooter, range) {
+  if (!localCamps.length || shooter.isBot) return;
+  const now = Date.now();
+  for (const c of localCamps) {
+    if (!c.awake) continue;
+    const on = Math.hypot(shooter.x - c.x, shooter.z - c.z) <= c.r;
+    if (!on && !campHates(c, shooter, now)) continue;
+    if (!localAlive(c).some((b) => Math.hypot(b.x - shooter.x, b.z - shooter.z) < range)) continue;
+    if (on) campAngry(c, shooter, 'shot', now); else moodOf(c, shooter).harmAt = now;   // (still shooting from off their ground: that one isn't let go)
+  }
+}
+/** One of a camp's people (or its dogs) was hit or stunned by a player. */
+function localProvoked(b, attacker, stunned = false) {
+  const c = campById.get(b.camp), now = Date.now();
+  if (!c || !attacker || attacker.isBot) return;
+  b.flinchUntil = now + BOT_AI.flinchMs;
+  b.nextShot = Math.max(b.nextShot || 0, now + 250);
+  // They know who did it if the one hit lived to see it (not one stunned from behind), or another of them saw.
+  const knows = (b.hp > 0 && !b.dog && !(stunned && behind(attacker, b))) || !!localWitness(c, attacker, now, b);
+  if (!knows) return;
+  campAngry(c, attacker, 'hurt', now);
+  // Hit from somewhere out of their sight: they only know where their own was standing.
+  if (Math.hypot(attacker.x - b.x, attacker.z - b.z) > c.K.tactics.sight * LOCALS.stealth.alert) c.alert = { x: b.x, z: b.z, at: now };
+}
+/** Something was taken from a camp's stores (takeLoot). */
+function campLooted(p, l) {
+  const c = campById.get(l.local), now = Date.now();
+  if (!c) return;
+  c.loot = c.loot.filter((id) => id !== l.id);
+  c.restockAt ||= now + between(LOCAL_MS.restock);
+  const folk = localAlive(c);
+  if (folk.length && !campHates(c, p, now)) {
+    if (localWitness(c, p, now)) campAngry(c, p, 'theft', now);
+    else toast(p, 'Nobody saw that.');
+  }
+  if (c.loot.length) c.state = 'picked';
+  else {
+    c.state = 'cleared';
+    award(p, LOCALS.xp.cleared, `${c.K.name} cleaned out`, true);
+    feed(`${p.name} cleaned out a ${c.K.name.toLowerCase()}`);
+  }
+  campChanged(c);
+}
+/** One of a camp's people is dead (killBot): what they carried is on the ground, and the camp is one short until they regroup. */
+function localDown(b, attacker, headshotKill) {
+  const c = campById.get(b.camp), now = Date.now();
+  dropBag(b.x, b.z, [makeWeapon(b.arche || 'shotgun', {}, 'factory', b.model || 'random'), ...(b.serial % 4 === 0 ? [makeConsumable('medkit')] : [])], { ammo: 14 + (b.serial % 3) * 6 }, `${b.name}'s body`);
+  markAssist(b, attacker);
+  if (attacker && !attacker.isBot) { attacker.kills++; award(attacker, LOCALS.xp.kill + (headshotKill ? XP.headshotKill : 0), `${b.name} down`, true); }
+  bots.delete(b.id);
+  if (!c) return;
+  c.gone.add(b.slot); c.lastLossAt = now;
+  c.members = c.members.filter((id) => id !== b.id);
+  if (!localAlive(c).length) {
+    // Nobody left to hold a grudge (the dogs go on until they're dealt with).
+    for (const [tok, m] of c.mood) { m.graceEnd = 0; if (!campDogs(c).length) m.hostileUntil = 0; const q = onlineByToken(tok); if (q) send(q.ws, { t: 'localWarn', camp: c.id, off: 1 }); }
+    if (attacker && !attacker.isBot && c.loot.length) toast(attacker, `Nobody left at the ${c.K.name.toLowerCase()}: what they kept is yours for the taking.`);
+  }
+  campChanged(c);
+}
+/** What only a camp has (LOCALS.gear): a tool, a gun as built, a vest. */
+function localGear(key) {
+  const G = LOCALS.gear[key];
+  if (!G) return null;
+  if (G.tool) { const dur = WEAR[G.tool] ? Math.round(WEAR[G.tool] * (G.durMul || 1)) : 0; return { ...makeTool(G.tool), name: G.name, gain: G.gain || 1, ...(dur ? { dur, maxDur: dur } : {}), ...(G.desc ? { desc: G.desc } : {}) }; }
+  if (G.armor) return makeArmor(G.armor);
+  if (!G.weapon) return null;
+  const many = Array.isArray(G.weapon), arche = many ? pick(G.weapon) : G.weapon;
+  const w = makeWeapon(arche, typeof G.parts === 'object' ? G.parts : {}, G.paint || 'factory', G.model || 'random');
+  if (G.parts === 'tuned') {
+    for (const slot of SLOTS) {
+      const fits = Object.entries(PARTS).filter(([id, pt]) => pt.slot === slot && partFits(id, arche) && pt.level >= 5).sort((a, b) => b[1].level - a[1].level);
+      if (fits.length) w.parts[slot] = fits[Math.min(fits.length - 1, Math.floor(Math.random() * 3))][0];
+    }
+  }
+  w.name = many ? `${w.name} (${G.name})` : G.name;
+  return w;
+}
+/** Lay a camp's stores out by its fire and at the mouths of its shelters. */
+function stockCamp(c) {
+  for (const id of c.loot) loot.delete(id);
+  c.loot = [];
+  const items = [];
+  for (const s of c.K.stores) {
+    if (s.gear) { const it = localGear(s.gear); if (it) items.push(it); }
+    else for (let i = 0; i < (s.n || 1); i++) items.push({ id: uid('i'), kind: s.kind, name: s.name, amount: rnd(s.amount) });
+  }
+  items.forEach((item, i) => {
+    const [sx, sz] = c.stores[i % c.stores.length], k = Math.floor(i / c.stores.length), id = uid('l');
+    loot.set(id, { id, x: sx + k * 0.7, z: sz + k * 0.5, item, local: c.id });
+    c.loot.push(id);
+  });
+  c.state = 'stocked'; c.restockAt = 0;
+}
+function spawnLocal(c, slot) {
+  const K = c.K, arche = K.weapons[slot % K.weapons.length], model = K.model?.[arche], walker = slot < K.walkers && c.loop.length > 1;
+  const loopI = walker ? Math.floor(slot * c.loop.length / Math.max(1, K.walkers)) % c.loop.length : 0;
+  const at = walker ? c.loop[loopI] : c.posts[(slot - Math.min(slot, K.walkers)) % Math.max(1, c.posts.length)] || [c.x + 3, c.z + 3];
+  const w = weaponStats(makeWeapon(arche, {}, 'factory', model));
+  const p = resolveCircle(at[0], at[1], PLAYER_RADIUS, solidsNear(at[0], at[1], 3), terrain.height(at[0], at[1]));
+  const b = {
+    id: uid('b'), name: K.member, isBot: true, kind: 'local', camp: c.id, slot, serial: botSerial++,
+    x: p.x, z: p.z, homeX: p.x, homeZ: p.z, yaw: Math.atan2(c.x - p.x, c.z - p.z), hp: K.hp, maxHp: K.hp, dead: false,
+    weapon: { ...w, damage: w.damage * K.damageMul }, arche, ...(model ? { model } : {}), look: `${K.outfits[slot % K.outfits.length]}:${K.dye}`,
+    nextShot: 0, crouch: false, burst: 0, loopI, loopDir: slot % 2 ? -1 : 1,
+  };
+  bots.set(b.id, b);
+  c.members.push(b.id);
+  return b;
+}
+function spawnCampDog(c) {
+  const D = LOCALS.dog, a = Math.random() * Math.PI * 2;
+  const at = openSpotNear(c.x + Math.cos(a) * 6, c.z + Math.sin(a) * 6, 4) || { x: c.x + 2.5, z: c.z + 2.5 };
+  const b = { id: uid('dog'), name: D.name, isBot: true, dog: true, kind: 'dog', camp: c.id, serial: botSerial++, x: at.x, z: at.z, yaw: a, hp: D.hp, maxHp: D.hp, dead: false, wander: null };
+  bots.set(b.id, b);
+  c.dogs.push(b.id);
+  return b;
+}
+/** Whoever of the camp isn't dead is home (a player has come near). */
+function fillCamp(c) {
+  const have = new Set(localAlive(c).map((b) => b.slot));
+  for (let s = 0; s < c.K.members; s++) if (!have.has(s) && !c.gone.has(s)) spawnLocal(c, s);
+  for (let i = campDogs(c).length; i < (c.K.dogs || 0) - c.dogsLost; i++) spawnCampDog(c);
+}
+function emptyCamp(c) {
+  for (const id of [...c.members, ...c.dogs]) bots.delete(id);
+  c.members = []; c.dogs = []; c.watch = null; c.alert = null;
+}
+function tickLocals(now) {
+  if (!localCamps.length) return;
+  const alive = [...players.values()].filter((p) => !p.dead && !p.deploying);
+  for (const c of localCamps) {
+    let near = Infinity;
+    for (const p of alive) near = Math.min(near, Math.hypot(p.x - c.x, p.z - c.z));
+    // A grudge runs out whether or not anyone is there to see it.
+    for (const [tok, m] of c.mood) {
+      if (m.hostileUntil && m.hostileUntil <= now) {
+        m.hostileUntil = 0; m.harmAt = 0; m.lastWarnAt = now;
+        const q = onlineByToken(tok);
+        if (q) { toast(q, `${capFirst(c.K.people)} have let it go. Stay off their ground.`); sendLocals(q); }
+      }
+      if (!m.hostileUntil && !m.graceEnd && now - m.lastWarnAt > LOCALS.forgetMs) c.mood.delete(tok);
+    }
+    // What was taken is back after a while, and so are the ones who fell: never with somebody standing there.
+    if (c.restockAt && now >= c.restockAt && near > c.r + 30) { stockCamp(c); c.gone.clear(); c.dogsLost = 0; if (c.awake) fillCamp(c); campChanged(c); }
+    if ((c.gone.size || c.dogsLost) && now - c.lastLossAt > LOCAL_MS.regroup && near > 150) { c.gone.clear(); c.dogsLost = 0; if (c.awake) fillCamp(c); campChanged(c); }
+    if (near < LOCALS.wakeM) {
+      c.lastNear = now;
+      if (!c.awake) { c.awake = true; fillCamp(c); }
+    } else if (c.awake && near > LOCALS.sleepM && now - c.lastNear > 60_000) { c.awake = false; emptyCamp(c); }
+    if (!c.awake) continue;
+    c.members = c.members.filter((id) => bots.has(id) && !bots.get(id).dead);
+    c.dogs = c.dogs.filter((id) => bots.has(id) && !bots.get(id).dead);
+    const folk = localAlive(c), T = c.K.tactics;
+    if (!folk.length) continue;   // nobody left to mind who walks in
+    let watch = null;
+    for (const p of alive) {
+      const dc = Math.hypot(p.x - c.x, p.z - c.z);
+      if (dc > c.r + 150 || p.air || p.downed || LOCALS_CALM || (p.protectedUntil || 0) > now) continue;
+      const on = dc <= c.r, m = c.mood.get(p.token);
+      if (m && m.hostileUntil > now) { if (on) m.hostileUntil = now + LOCAL_MS.hostile; continue; }   // (the clock only runs once they're off the ground)
+      if (!on) {
+        // Gone when told: nothing more is said.
+        if (m?.graceEnd) { m.outSince ||= now; if (now - m.outSince >= LOCALS.leftMs) { m.graceEnd = 0; m.lastWarnAt = now; send(p.ws, { t: 'localWarn', camp: c.id, off: 1 }); sendLocals(p); } }
+        if (m) m.dLast = dc;
+        continue;
+      }
+      if (m) m.outSince = 0;
+      const by = localWitness(c, p, now);
+      if (!by) { if (m) m.dLast = dc; continue; }   // on their ground, and nobody has seen you yet
+      if (!m?.graceEnd) {
+        // Told once: how long you have, and less of it each time you come back for more.
+        const mm = moodOf(c, p), again = mm.lastWarnAt && now - mm.lastWarnAt < LOCALS.forgetMs;
+        mm.warns = again ? mm.warns + 1 : 1;
+        const ms = Math.max(2500, Math.round(T.graceMs * 0.5 ** (mm.warns - 1)));
+        Object.assign(mm, { warnedAt: now, graceEnd: now + ms, graceMax: now + ms * 2.5, by: by.id, dLast: dc, dWarn: dc, hurried: false, outSince: 0 });
+        by.aimUntil = now + ms;
+        send(p.ws, { t: 'localWarn', camp: c.id, by: by.id, who: c.K.member, text: pick(c.K.says), ms, x: Math.round(c.x), z: Math.round(c.z), r: c.r });
+        sendLocals(p);
+        watch = p;
+        continue;
+      }
+      const leaving = dc > m.dLast + 0.3;   // (heading out: nobody is shot in the back for walking away too slowly)
+      m.dLast = dc;
+      if (now >= m.graceEnd) {
+        if (leaving && now < m.graceMax) { m.graceEnd = now + 1000; send(p.ws, { t: 'localWarn', camp: c.id, by: m.by, ms: 1000, more: 1 }); }
+        else { campAngry(c, p, 'stayed', now); continue; }
+      } else if (!m.hurried && dc < m.dWarn - LOCALS.crowdM) {
+        // Told to go and still coming: one last word, and not much of the count left.
+        m.hurried = true;
+        const ms = Math.min(LOCALS.hurryMs, m.graceEnd - now);
+        m.graceEnd = now + ms; m.graceMax = Math.min(m.graceMax, now + ms * 2.5);
+        send(p.ws, { t: 'localWarn', camp: c.id, by: m.by, text: pick(LOCALS.lastWords), ms, hurry: 1 });
+      }
+      const warner = bots.get(m.by);
+      if (warner && !warner.dead) warner.aimUntil = now + 1500;
+      watch = p;
+    }
+    if (watch) c.watch = { id: watch.id, until: now + 1500 };
+    else if (c.watch && c.watch.until <= now) c.watch = null;
+  }
+}
+/** One step for one of a camp's people (false: something was in the way). */
+function localStep(b, mx, mz, speed, dt) {
+  const ml = Math.hypot(mx, mz);
+  if (ml < 1e-6) return true;
+  if (ml > 1) { mx /= ml; mz /= ml; }
+  const np = moveWithCollision(b.x, b.z, mx * speed * dt, mz * speed * dt, PLAYER_RADIUS, solidsNear(b.x, b.z, 3), terrain);
+  const moved = Math.hypot(np.x - b.x, np.z - b.z) > 0.002;
+  walked(b, np);
+  return moved;
+}
+/**
+ * A step toward somewhere (`dx`, `dz` away), going round what stands in the way: stopped by a tent or a
+ * wood pile, it works along one side of it for a moment, and tries the other side if that is no good
+ * either (false: stopped this step).
+ */
+function stepRound(b, dx, dz, speed, dt, now, radius = PLAYER_RADIUS) {
+  const d = Math.hypot(dx, dz);
+  if (d < 1e-6) return true;
+  let ux = dx / d, uz = dz / d;
+  const going = (b.roundUntil || 0) > now;
+  if (going) { const k = b.roundSide || 1, sx = ux * 0.3 + uz * k, sz = uz * 0.3 - ux * k, l = Math.hypot(sx, sz); ux = sx / l; uz = sz / l; }
+  const step = speed * dt;
+  const np = moveWithCollision(b.x, b.z, ux * step, uz * step, radius, solidsNear(b.x, b.z, step + 3), terrain);
+  const moved = Math.hypot(np.x - b.x, np.z - b.z);
+  walked(b, np);
+  if (moved >= step * 0.35) return true;
+  b.roundSide = going ? -(b.roundSide || 1) : b.roundSide || (b.serial % 2 ? 1 : -1);
+  b.roundUntil = now + 900;
+  return false;
+}
+/** A camp's day when nobody is bothering it: some walk the bounds of their ground, the rest keep the fire and the work. */
+function localLife(b, c, dt, now) {
+  const K = c.K, P = LOCALS.pace;
+  // Somebody is being told to leave: everyone stops and looks at them.
+  if (c.watch && c.watch.until > now) {
+    const p = players.get(c.watch.id);
+    if (p && !p.dead) { b.yaw = Math.atan2(p.x - b.x, p.z - b.z); return; }
+  }
+  if (b.slot < K.walkers && c.loop.length > 1) {
+    if ((b.waitUntil || 0) > now) return;   // a look round at each turn
+    const n = c.loop.length, [tx, tz] = c.loop[b.loopI % n], dx = tx - b.x, dz = tz - b.z, d = Math.hypot(dx, dz);
+    if (d < 2.5 || (b.stuckAt && now - b.stuckAt > 6000)) {
+      if (d < 2.5) b.waitUntil = now + 2000 + Math.random() * 5000;
+      b.loopI = (b.loopI + b.loopDir + n) % n; b.stuckAt = 0;
+      return;
+    }
+    b.yaw = Math.atan2(dx, dz);
+    if (stepRound(b, dx, dz, P.bounds, dt, now)) b.stuckAt = 0; else b.stuckAt ||= now;
+    return;
+  }
+  if (!b.job || now >= b.job.until) {
+    const posts = c.posts.length ? c.posts : [[c.x + 3, c.z + 3]], post = posts[(b.slot - Math.min(b.slot, K.walkers)) % posts.length];
+    const toWork = c.work.length > 0 && !b.job?.work && Math.random() < 0.45;
+    const at = toWork ? c.work[(b.slot + Math.floor(Math.random() * 2)) % c.work.length] : post, off = toWork ? ((b.slot * 37) % 3 - 1) * 0.6 : 0;
+    b.job = { x: at[0] + off, z: at[1] - off, work: toWork, until: now + (toWork ? 12_000 + Math.random() * 20_000 : 25_000 + Math.random() * 45_000), stuckAt: 0 };
+  }
+  const dx = b.job.x - b.x, dz = b.job.z - b.z, d = Math.hypot(dx, dz);
+  if (d > 0.9 && !(b.job.stuckAt && now - b.job.stuckAt > 5000)) {
+    b.yaw = Math.atan2(dx, dz);
+    if (stepRound(b, dx, dz, P.camp, dt, now)) b.job.stuckAt = 0; else b.job.stuckAt ||= now;
+  } else if (b.job.work) b.yaw = Math.atan2(b.job.x - c.x, b.job.z - c.z);   // at the work, which stands outward of the spot
+  else b.yaw = Math.atan2(c.x - b.x, c.z - b.z);   // by the fire
+}
+/**
+ * One of a camp's people, each tick. With somebody to fight they fight the way their kind does
+ * (tactics.style): `push` closes in and keeps moving, `hold` stands its own yard, `standoff` keeps its
+ * distance and backs away when crowded. None goes further from the fire than the leash.
+ */
+function updateLocal(b, dt, now, alive) {
+  const c = campById.get(b.camp);
+  if (!c) { bots.delete(b.id); return; }
+  const T = c.K.tactics, P = LOCALS.pace;
+  let foe = null, fd = Infinity, wanted = false, going = null, gd = Infinity;
+  for (const p of alive) {
+    if (!campHates(c, p, now) || p.downed || p.air || (p.protectedUntil || 0) > now) continue;
+    const d = Math.hypot(p.x - b.x, p.z - b.z), seen = d <= localSight(c, b, p, now, true) && localSees(b, p);
+    if (campLetsGo(c, p, now)) { if (seen && d < gd) { going = p; gd = d; } continue; }
+    wanted = true;
+    if (seen && d < fd) { foe = p; fd = d; }
+  }
+  let mx = 0, mz = 0, speed = P.fight;
+  if (!foe && going) {
+    // Off their ground and still going: a gun kept on them, and nobody follows or fires.
+    b.yaw = Math.atan2(going.x - b.x, going.z - b.z); b.aimUntil = now + 1500; b.fightAt = now; b.crouch = false;
+    return;
+  }
+  if (foe) {
+    foe.combatAt = now; b.fightAt = now; b.aimUntil = now + 1500;
+    c.alert = { x: foe.x, z: foe.z, at: now };
+    b.yaw = Math.atan2(foe.x - b.x, foe.z - b.z);
+    const fx = Math.sin(b.yaw), fz = Math.cos(b.yaw), hurt = b.hp < b.maxHp * BOT_AI.hurtBelow;
+    if (!b.strafeAt || now > b.strafeAt) { b.strafe = Math.random() < 0.5 ? -1 : 1; b.strafeAt = now + 900 + Math.random() * 1500; }
+    let fwd, side;
+    if (T.style === 'standoff') { fwd = fd < T.bestMin ? -1 : fd > T.bestMax && !hurt ? 0.7 : 0; side = 0.3; }
+    else if (T.style === 'hold') { fwd = hurt ? -0.7 : fd < T.bestMin ? -0.5 : 0; side = 0.55; }
+    else { fwd = hurt ? -0.9 : fd > T.bestMax ? 1 : fd < T.bestMin ? -0.7 : 0; side = 0.75; }
+    mx = fx * fwd + fz * b.strafe * side; mz = fz * fwd - fx * b.strafe * side;
+    speed = Math.abs(fwd) > 0.6 ? P.run : P.fight;
+    b.crouch = hurt || (T.style !== 'push' && fd > 12 && b.slot % 2 === 0);
+    if (now >= b.nextShot && now >= (b.flinchUntil || 0) && fd < Math.min(b.weapon.range * 1.7, T.sight * 1.5)) {
+      const dir = [foe.x - b.x, gy(foe) + (foe.prone ? 0.3 : foe.crouch ? 0.8 : 1.2) - gy(b) - (b.crouch ? CROUCH_EYE : STAND_EYE), foe.z - b.z];
+      fire(b, dir, true, Math.max(0.3, Math.min(1.2, 1.25 - fd / (T.bestMax * 1.6))) * T.aim * (b.crouch ? 1.15 : 1));
+      b.burst = ((b.burst || 0) + 1) % 3;   // two or three, then a breath
+      b.nextShot = now + (b.burst === 0 ? 1400 + Math.random() * 800 : 60_000 / b.weapon.rpm * 1.3) * T.pace;
+    }
+  } else if (wanted && c.alert && now - c.alert.at < 20_000) {
+    // Out of sight: those who push go to where the trouble was last seen; the rest watch that way.
+    const dx = c.alert.x - b.x, dz = c.alert.z - b.z, d = Math.hypot(dx, dz);
+    b.yaw = Math.atan2(dx, dz); b.aimUntil = now + 1500; b.fightAt = now;
+    b.crouch = T.style !== 'push';
+    // (Not past the leash: they stop at the edge of what they'll go out for.)
+    if (T.style === 'push' && d > 4 && Math.hypot(b.x + dx / d - c.x, b.z + dz / d - c.z) < T.leash) stepRound(b, dx, dz, P.run, dt, now);
+    return;
+  } else {
+    b.crouch = false;
+    return localLife(b, c, dt, now);
+  }
+  // Never further from their fire than the leash (those who hold: than their own yard), and back inside it if they are.
+  const lim = T.style === 'hold' ? Math.max(14, c.r * 0.6) : T.leash, ox = b.x - c.x, oz = b.z - c.z, od = Math.hypot(ox, oz);
+  if (od > lim) { const out = (mx * ox + mz * oz) / od; if (out > 0) { mx -= out * ox / od; mz -= out * oz / od; } mx -= ox / od * 0.8; mz -= oz / od * 0.8; }
+  if (!localStep(b, mx, mz, speed, dt)) b.strafe = -(b.strafe || 1);
+}
+/** A hog camp's catch dogs: about the fire until the camp turns on somebody, then on them as far as the leash. */
+function updateCampDog(b, dt, now, alive) {
+  const c = campById.get(b.camp), D = LOCALS.dog;
+  if (!c) { bots.delete(b.id); return; }
+  let target = null, td = Infinity;
+  for (const p of alive) {
+    if (!campHates(c, p, now) || p.downed || p.air || (p.protectedUntil || 0) > now || Math.hypot(p.x - c.x, p.z - c.z) > D.leash || campLetsGo(c, p, now)) continue;
+    const d = Math.hypot(p.x - b.x, p.z - b.z);
+    if (d < td) { td = d; target = p; }
+  }
+  let gx, gz, speed;
+  if (target) {
+    target.combatAt = now;
+    gx = target.x; gz = target.z; speed = D.speed;
+    if (td < 1.7 && now >= (b.nextBite || 0)) { b.nextBite = now + D.biteEveryMs; applyDamage(target, D.bite, b, false); }
+  } else {
+    if (!b.wander || Math.hypot(b.wander.x - b.x, b.wander.z - b.z) < 1 || Math.random() < 0.01) b.wander = { x: c.x + (Math.random() - 0.5) * 18, z: c.z + (Math.random() - 0.5) * 18 };
+    gx = b.wander.x; gz = b.wander.z; speed = 1.6;
+  }
+  const dx = gx - b.x, dz = gz - b.z, d = Math.hypot(dx, dz);
+  if (d < 1.2) return;
+  if (!stepRound(b, dx, dz, speed, dt, now, 0.4) && !target) b.wander = null;
+  b.yaw = Math.atan2(dx, dz);
+}
+for (const c of localCamps) stockCamp(c);
 // ---- the hot-drop flare: the helicopter picks you (and crew beside you) up and drops you at the zone's edge
 const hotDrops = new Map();   // token -> { arrivesAt, x, z, flare }
 const makeHotFlare = () => ({ id: uid('hf'), kind: 'hotflare', name: 'Hot-drop flare' });
@@ -2464,8 +2914,10 @@ function hostilesNear(st, r) {
     if (p.dead || p.deploying || tokenInSquadWith(p, st.owner) || (p.protectedUntil || 0) > Date.now()) continue;
     if (Math.hypot(p.x - st.x, p.z - st.z) <= r) out.push(p);
   }
+  const now = Date.now();
   for (const b of bots.values()) {
     if (b.dead || b.animal || b.npc || b.dog) continue;
+    if (b.kind === 'local' && now - (b.fightAt || 0) > 5000) continue;   // (a camp's people going about their day are nobody's target)
     if (Math.hypot(b.x - st.x, b.z - st.z) <= r) out.push(b);
   }
   return out;
@@ -3067,6 +3519,7 @@ function stun(c, ms, by) {
   if (!c.isBot && by && !by.isBot && (inFair(c.x, c.z) || inCamp(c.x, c.z) || inFair(by.x ?? c.x, by.z ?? c.z) || inCamp(by.x ?? c.x, by.z ?? c.z))) return false;
   c.stunnedUntil = Math.max(c.stunnedUntil || 0, now + ms);
   c.stunnedBy = by?.token || null;
+  if (c.isBot && c.camp != null && (c.kind === 'local' || c.dog) && by && !by.isBot) localProvoked(c, by, true);
   if (!c.isBot) {
     cancelHack(c, 'Stunned');
     c.camoOn = false;
@@ -3270,14 +3723,14 @@ function handleTaser(p, msg) {
   if (!best.isBot && !pvpAllowed(p, best)) return toast(p, `Can't stun ${best.name} here`);
   if (!stun(best, TASER.stunMs, p)) return toast(p, `${best.name} just deployed: spawn protection for a few more seconds`);
   botsHear(p, 15);   // (a stun gun's crack carries a little way)
-  toast(p, `⚡ ${best.name} is stunned: data-hack them now (hold USE)`);
+  toast(p, best.kind === 'local' ? `⚡ ${best.name} is stunned for a few seconds` : `⚡ ${best.name} is stunned: data-hack them now (hold USE)`);
 }
 function takedown(p, t) {
   if (!pvpAllowed(p, t)) return;
   if (!stun(t, TAKEDOWN.stunMs, p)) return toast(p, `${t.name} just deployed — spawn protection for a few more seconds`);
   feed(`${p.name} took down ${t.name}`);
   award(p, XP.takedown, `Takedown: ${t.name}`);
-  toast(p, `${t.name} is stunned — data-hack them now (E)`);
+  toast(p, t.kind === 'local' ? `${t.name} is out cold for a few seconds` : `${t.name} is stunned — data-hack them now (E)`);
 }
 function finishDataHack(p, id) {
   const t = findCharacter(id);
@@ -3519,9 +3972,10 @@ function tickHacks(now) {
         if (h.box && h.box.nature && ['tree', 'pine', 'rock', 'boulder'].includes(h.box.type)) { hv.box = h.box; h.box.gone = 1; map.felled.add(h.box.id); broadcast({ t: 'felled', id: h.box.id, on: 1 }); }
       }
       harvested.set(h.id, hv);
-      const n = BUILD.harvest[h.res];
+      const tool = h.res === 'wood' ? 'hatchet' : 'pickaxe';
+      const n = Math.round(BUILD.harvest[h.res] * (bestTool(p, tool)?.gain || 1));
       p[h.res] += n;
-      wearTool(p, h.res === 'wood' ? 'hatchet' : 'pickaxe', WEAR.harvestUse);
+      wearTool(p, tool, WEAR.harvestUse);
       send(p.ws, { t: 'hack', done: true, text: `+${n} ${h.res}` });
       tutEvent(p, 'gather');
     } else if (h.kind === 'upgrade') {
@@ -3665,6 +4119,7 @@ function applyDamage(target, amount, attacker, isBot, headshot = false, ammo = n
   if (target.eventId && attacker && !attacker.isBot) worldEvents.get(target.eventId)?.hitters.add(attacker.token);
   if (!isBot) { breakCamo(target, 3000); dirty(target); }
   if (isBot && !target.animal && !target.npc && !target.dog && attacker && !attacker.isBot) botProvoked(target, attacker);
+  if (isBot && target.dog && target.camp != null && attacker && !attacker.isBot) localProvoked(target, attacker);
   if (target.hp <= 0) { target.hp = 0; if (isBot) killBot(target, attacker, headshot); else if (canGoDown(target)) goDown(target, attacker, headshot); else killPlayer(target, attacker, headshot); }
 }
 function dropBag(x, z, items, res = {}, label = 'Bag') {
@@ -3709,6 +4164,7 @@ function killPlayer(p, attacker, headshotKill) {
   if (p.boat) unseat(p);
   p.dead = true;
   Object.assign(p, { downed: false, downedUntil: 0, bleedHp: 0, downedBy: null });
+  for (const c of localCamps) if (c.mood.delete(p.token) && p.campsSeen?.includes(c.key)) sendLocals(p);   // (whatever a camp had against them is settled)
   const keepIntel = hasField(p, 'pouch') ? Math.min(3, p.intel) : 0;
   // What you'd stashed stays with you; what you'd picked up since (and intel not yet uploaded) goes
   // in the bag. Your claim marker and tools always stay: losing them would leave you unable to start again.
@@ -3752,9 +4208,12 @@ function killBot(b, attacker, headshotKill) {
   if (b.dog) {
     const st = structs.get(b.kennel);
     if (st) { st.dogDeadUntil = Date.now() + DEF.kennel.respawnMs; st.dog = null; warnTeam(b.owner, `⚠ ${attacker?.name || 'Someone'} killed your guard dog`, b.x, b.z, 'Dog down'); }
+    const camp = b.camp != null && campById.get(b.camp);
+    if (camp) { camp.dogsLost++; camp.lastLossAt = Date.now(); camp.dogs = camp.dogs.filter((id) => id !== b.id); }
     bots.delete(b.id);
     return;
   }
+  if (b.kind === 'local') return localDown(b, attacker, headshotKill);
   if (b.animal) {
     const a = HOMESTEAD.animals[b.kind];
     dropBag(b.x, b.z, [], { meat: a.meat, ...(a.hide ? { hide: a.hide } : {}) }, `${a.name} carcass`);
@@ -4027,6 +4486,7 @@ function manageAmbientBots() {
       const d = Math.hypot(x - p.x, z - p.z);
       if (d < 90 || d > 260 || terrain.height(x, z) < 0.3 || inCamp(x, z)) continue;
       if (alive.some((o) => Math.hypot(o.x - x, o.z - z) < 80)) continue;
+      if (localCamps.some((c) => Math.hypot(c.x - x, c.z - z) < LOCALS.noRoguesWithin)) continue;   // (the locals keep their own ground)
       at = { x, z };
     }
     if (!at) continue;
@@ -4046,28 +4506,31 @@ function manageAmbientBots() {
 const BOT_AI = { aggroMs: 25_000, callRange: 40, chaseRange: 160, fireRange: 70, bestMin: 9, bestMax: 26, runSpeed: 6.0, walkSpeed: 3.8, flinchMs: 280, hurtBelow: 0.35 };
 const fighter = (b) => !b.dead && !b.animal && !b.npc && !b.dog;
 function botProvoked(b, attacker, call = true) {
+  if (b.kind === 'local') return localProvoked(b, attacker);   // (a camp's people answer as a camp)
   const now = Date.now();
   b.aggro = { id: attacker.id, until: now + BOT_AI.aggroMs, x: attacker.x, z: attacker.z };
   b.flinchUntil = now + BOT_AI.flinchMs;
   b.nextShot = Math.max(b.nextShot || 0, now + 250);   // a beat to react, not an instant reply
   if (!call) return;
-  for (const o of bots.values()) if (o !== b && fighter(o) && !o.aggro && Math.hypot(o.x - b.x, o.z - b.z) < BOT_AI.callRange) botProvoked(o, attacker, false);
+  for (const o of bots.values()) if (o !== b && fighter(o) && o.kind !== 'local' && !o.aggro && Math.hypot(o.x - b.x, o.z - b.z) < BOT_AI.callRange) botProvoked(o, attacker, false);
 }
 function botsHear(shooter, range) {
   const now = Date.now();
   for (const b of bots.values()) {
-    if (!fighter(b) || (b.aggro && b.aggro.until > now)) continue;
+    if (!fighter(b) || b.kind === 'local' || (b.aggro && b.aggro.until > now)) continue;
     if (Math.hypot(b.x - shooter.x, b.z - shooter.z) < range) b.aggro = { id: shooter.id, until: now + BOT_AI.aggroMs * 0.6, x: shooter.x, z: shooter.z, heard: true };
   }
+  localsHear(shooter, range);
 }
 function updateBots(dt, now) {
   const alive = [...players.values()].filter((p) => !p.dead);
   for (const b of bots.values()) {
     if (b.dead || isStunned(b, now)) continue;
-    if (b.dog) { updateDog(b, dt, now); continue; }
+    if (b.dog) { if (b.camp != null) updateCampDog(b, dt, now, alive); else updateDog(b, dt, now); continue; }
     if (b.npc) { if (b.kind !== 'convoy') updateNpc(b, dt, now); continue; }
     if (b.animal) { updateAnimal(b, dt, alive); continue; }
     if (!alive.some((p) => dist2(p, b) < BOT_ACTIVE_RANGE * BOT_ACTIVE_RANGE)) continue;   // asleep
+    if (b.kind === 'local') { updateLocal(b, dt, now, alive); continue; }   // a camp's people: their own ways (updateLocal)
     const sight = (b.kind === 'hvt' ? COMBAT.bots.hvt : b.kind === 'guard' ? COMBAT.bots.guard : COMBAT.bots.rogue).sightRange;
     const sees = (p) => lineOfSight(b.x, gy(b) + STAND_EYE, b.z, p.x, gy(p) + (p.crouch ? 0.9 : 1.3), p.z);
     // Roaming rogues leave you be unless you come right up on them (or shoot: see botsHear / botProvoked).
@@ -4154,12 +4617,14 @@ function refillLoot(now) {
 }
 /** Pick up one thing lying in the world (Use, a tap on the nearby list, or walking over it). */
 function takeLoot(p, l, quiet = false) {
+  if (l.local != null && quiet) return null;   // a camp's stores are never picked up by walking over them: taking them is a choice
   const wasHot = hasHot(p);
   if (!addToPack(p, l.item)) return quiet ? null : toast(p, 'Backpack full');
   loot.delete(l.id);
   if (!p.sprint && !p.boat) gesture(p, 'pickup', 750);   // a dip to pick it up (everyone sees it)
   if (l.spawnIndex != null) { lootAtSpawn.delete(l.spawnIndex); spawnReadyAt.set(l.spawnIndex, Date.now() + LOOT_RESPAWN_MS); }
   if (l.site) siteLooted(p, l);
+  if (l.local != null) campLooted(p, l);
   if (l.item.hot && !wasHot) { p.hotPingAt = Date.now(); toast(p, `🔥 ${l.item.name}: hot loot. Everyone sees where you are every ${Math.round(HZ_CACHE_PING_MS / 1000)}s (every ${Math.round(HZ_PING_MS / 1000)}s with crate loot) until you get it home or fly it out.`); }
   award(p, XP.pickup, l.item.name);
   tutEvent(p, 'loot');
@@ -4315,13 +4780,13 @@ function tutPass(p) {
 function tutAim(p) {
   const s = tutStep(p);
   if (!s) return;
-  const near = (list, max) => { let best = null, bd = max; for (const o of list) { const d = Math.hypot(o.x - p.x, o.z - p.z); if (d < bd) { bd = d; best = o; } } return best; };
+  const near = (list, max, ok = null) => { let best = null, bd = max; for (const o of list) { const d = Math.hypot(o.x - p.x, o.z - p.z); if (d < bd && (!ok || ok(o))) { bd = d; best = o; } } return best; };
   let t = null;
   if (s === 'arrive' || s === 'report') { const ct = map.contacts[p.tut.contact]; if (ct) t = { x: ct.x, z: ct.z, label: ct.name }; }
-  else if (s === 'loot') { const l = near(loot.values(), 250); if (l) t = { x: l.x, z: l.z, label: 'Loot' }; }
+  else if (s === 'loot') { const l = near(loot.values(), 250, (q) => q.local == null); if (l) t = { x: l.x, z: l.z, label: 'Loot' }; }   // (never a camp's stores)
   else if (s === 'gather') {   // (in the middle of town the nearest tree can be a couple of blocks off)
     for (const R of [120, 320]) {
-      const b = near(grid.near(p.x, p.z, R).filter((q) => q.nature && (q.type === 'tree' || q.type === 'pine') && !q.gone).map((q) => ({ x: (q.minX + q.maxX) / 2, z: (q.minZ + q.maxZ) / 2 })), R);
+      const b = near(grid.near(p.x, p.z, R).filter((q) => q.nature && (q.type === 'tree' || q.type === 'pine') && !q.gone).map((q) => ({ x: (q.minX + q.maxX) / 2, z: (q.minZ + q.maxZ) / 2 })), R, (q) => !campAt(q.x, q.z, 10));
       if (b) { t = { x: b.x, z: b.z, label: 'Tree' }; break; }
     }
   }
@@ -4405,6 +4870,7 @@ function findAnnexSite() {
     if (map.towns.some((t) => c.x > t.rect.minX - 600 && c.x < t.rect.maxX + 600 && c.z > t.rect.minZ - 600 && c.z < t.rect.maxZ + 600)) continue;
     if (map.contacts.some((q) => Math.hypot(q.x - c.x, q.z - c.z) < AXS.awayFromTradersM) || traderNear(c.x, c.z)) continue;
     if (map.buildings.some((b) => boxDist(b, c.x, c.z) < AXS.clearBuildingM)) continue;
+    if (localCamps.some((q) => Math.hypot(q.x - c.x, q.z - c.z) < q.r + 300)) continue;
     // The gate faces the nearest road: the old forest road runs up to it.
     let best = null;
     for (let r = 400; r <= 3200 && !best; r *= 2) for (const rd of map.roadsNear(c.x, c.z, r)) {
@@ -4658,6 +5124,7 @@ function handleBuild(p, msg) {
   }
   if (!hasTool(p, 'hammer')) return toast(p, 'You need a hammer to build');
   if (nearAnnex(x, z)) return toast(p, `Halyard ground: nobody builds within ${Math.round(AXS.noBuildM * 3.28084)} ft of the Annex`);
+  { const c = campAt(x, z, LOCALS.noBuildPad ?? 0); if (c) return toast(p, `That's ${c.K.people}' ground: nobody builds on it or right beside it`); }
   const myClaim = claimOf(p);
   if ((def.claim || def.hideout) && tooNearTrader(p, x, z, def.claim ? 'plant a claim' : 'set up a hideout')) return;
   if (def.claim) {
@@ -4963,7 +5430,7 @@ function interact(p) {
   // Then an enemy at arm's length: data-hack them if they're stunned or down, take them down from behind.
   const foe = enemyAtReach(p, DATAHACK.range);
   if (foe) {
-    if ((isStunned(foe) || foe.downed) && pvpAllowed(p, foe)) return startHack(p, 'datahack', foe.id);
+    if ((isStunned(foe) || foe.downed) && foe.kind !== 'local' && pvpAllowed(p, foe)) return startHack(p, 'datahack', foe.id);   // (a camp's people carry no radio worth the trouble)
     if (Math.hypot(foe.x - p.x, foe.z - p.z) <= TAKEDOWN.range && behind(p, foe)) return takedown(p, foe);
   }
   const it = nearestInteractable(p);
@@ -5283,6 +5750,7 @@ function gunsmithAction(p, msg) {
     const def = own(isArmor ? ARMORS : ARCHETYPES, msg.type);
     if (!def) return;
     const label = isArmor ? def.name : def.label;
+    if (def.found) return toast(p, `${label} can't be built: it has to be found`);
     if (!isUnlocked(def, msg.type, p)) return toast(p, def.field && level(p) >= def.level ? `${label} is field gear — requisition it from a Contact` : `${label} unlocks at level ${def.level}`);
     const c = claimOf(p);
     const stash = c.store;
@@ -5887,6 +6355,7 @@ function handleJoin(ws, msg) {
   send(ws, { t: 'hotzone', zone: hotZoneView() });
   send(ws, annexView(p));
   sendSites(ws);
+  sendLocals(p);
   send(ws, { t: 'worldEvents', list: [...worldEvents.values()].map(eventView) });
   if (db.characters[token]?.awayLog?.length) { send(ws, { t: 'awayLog', entries: db.characters[token].awayLog }); db.characters[token].awayLog = []; }
   // Contracts whose targets were finished while offline pay out now.
@@ -6325,7 +6794,7 @@ function snapshotFor(r, views, now) {
   // straight after the player does something; the rest ten times a second.
   if (!r.slow || now - r.slow.at > 450) {
     r.slow = { at: now, json: JSON.stringify({
-      loot: [...loot.values()].filter((l) => near(l, 140)).map((l) => ({ id: l.id, x: l.x, z: l.z, kind: l.item.kind, name: l.item.name, amount: l.item.amount || 0, ...(l.item.hot ? { hot: 1 } : {}) })),
+      loot: [...loot.values()].filter((l) => near(l, 140)).map((l) => ({ id: l.id, x: l.x, z: l.z, kind: l.item.kind, name: l.item.name, amount: l.item.amount || 0, ...(l.item.hot ? { hot: 1 } : {}), ...(l.local != null ? { lc: 1 } : {}) })),
       bags: db.bags.filter((b) => near(b, 200)).map((b) => ({ id: b.id, x: b.x, z: b.z, label: b.label })),
       houses: map.houses.filter((h) => near(h)).map((h) => { const s = db.houses[h.id]; const rs = s.owner && !livesAt(r, s) ? cachedRaidState(s) : null; return { id: h.id, hp: Math.round(s.doorHp), max: Math.round(doorMax(h.id)), open: s.doorOpen, owner: s.owner ? s.ownerName : null, upg: s.upg, hl: s.owner ? homeLevel(s.hxp) : 0, ...(rs ? { rs: RS_CODE[rs.mode], rw: rs.start } : {}) }; }),
       terminals: map.terminals.filter((t) => near(t)).map((t) => [t.id, (terminalReadyAt.get(t.id) || 0) <= now ? 1 : 0]),
@@ -6335,7 +6804,8 @@ function snapshotFor(r, views, now) {
   }
   const fast = JSON.stringify({
     t: 'snap', players: 0,
-    bots: [...bots.values()].filter((b) => !b.dead && near(b)).map((b) => ({ id: b.id, name: b.name, kind: b.kind, x: +b.x.toFixed(2), z: +b.z.toFixed(2), yaw: +b.yaw.toFixed(3), hp: Math.round(b.hp), maxHp: b.maxHp, stun: isStunned(b, now) ? 1 : 0, ...(b.crouch ? { crouch: true } : {}), ...(standing(b) > terrain.height(b.x, b.z) + 0.03 ? { y: +standing(b).toFixed(2) } : {}) })),
+    bots: [...bots.values()].filter((b) => !b.dead && near(b)).map((b) => ({ id: b.id, name: b.name, kind: b.kind, x: +b.x.toFixed(2), z: +b.z.toFixed(2), yaw: +b.yaw.toFixed(3), hp: Math.round(b.hp), maxHp: b.maxHp, stun: isStunned(b, now) ? 1 : 0, ...(b.crouch ? { crouch: true } : {}), ...(standing(b) > terrain.height(b.x, b.z) + 0.03 ? { y: +standing(b).toFixed(2) } : {}),
+      ...(b.kind === 'local' ? { lk: b.look, g: b.arche, ...(b.model ? { gm: b.model } : {}), camp: b.camp, mood: campById.has(b.camp) ? moodCode(campById.get(b.camp), r, now) : 0, ...((b.aimUntil || 0) > now ? { aim: 1 } : {}) } : {}) })),
     boats: db.boats.filter((b) => near(b, isLand(b.type) ? RIDE_SEEN : INTEREST) || (BOATS[b.type].loud && rtOf(b).speed > 1 && Math.hypot(b.x - r.x, b.z - r.z) < BOATS[b.type].loud)).map((b) => ({ id: b.id, type: b.type, x: +b.x.toFixed(2), z: +b.z.toFixed(2), yaw: +b.yaw.toFixed(3), hp: Math.round(b.hp), max: BOATS[b.type].hp, owner: b.ownerName, mine: canUseBoat(r, b) ? 1 : 0, seats: rtOf(b).seats, fast: rtOf(b).speed > 1 ? 1 : 0,
       ...(isLand(b.type) ? { y: +rideY(b).toFixed(2), c: b.color || 0, ...(b.keys === false ? { nk: 1 } : {}), ...(b.world ? { w: 1 } : {}), ...(rtOf(b).speed > 0.3 ? { sp: +rtOf(b).speed.toFixed(1), ...(rtOf(b).rev ? { rev: 1 } : {}) } : {}) } : {}) })),
     charges: [...charges.values()].filter((c) => near(c)).map((c) => ({ id: c.id, x: c.x, z: c.z, y: c.y, detAt: c.detAt })),
@@ -6372,7 +6842,7 @@ function worldTick() {
   }
   updateBots(dt, now);
   tickHacks(now);
-  if (tick % 5 === 0) { tickExtractions(now); tickTaxis(now); tickDowned(now); tickHotZone(now); tickAnnex(now); tickSites(now); tickRides(now); }
+  if (tick % 5 === 0) { tickExtractions(now); tickTaxis(now); tickDowned(now); tickHotZone(now); tickAnnex(now); tickSites(now); tickLocals(now); tickRides(now); }
   tickStuns(now);
   tickLingering(now);
   if (tick % Math.max(1, Math.round(TICK_HZ / 2)) === 0) tickStashing(now);
@@ -6403,6 +6873,7 @@ function worldTick() {
     for (const p of players.values()) {
       if (p.dead) continue;
       discoverContacts(p);
+      seeCamps(p);
       tutTick(p, now);
       // Time alive pays while you're out and moving: not standing idle, not sitting in a safe camp.
       if (now - (p.lastActive || 0) < XP.idleAfterMs && !inCamp(p.x, p.z) && !inFair(p.x, p.z)) p.aliveMs += 1000;

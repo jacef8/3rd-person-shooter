@@ -1147,6 +1147,15 @@
       "armor": 140,
       "mobility": -0.02,
       "field": 4
+    },
+    "hide": {
+      "_about": "Only the trappers make these (locals.json): tough as a plate, light as a jacket. found: never on the blueprints list.",
+      "name": "Gator-hide vest",
+      "level": 1,
+      "cost": 0,
+      "armor": 90,
+      "mobility": 0,
+      "found": true
     }
   },
   "fieldPerks": {

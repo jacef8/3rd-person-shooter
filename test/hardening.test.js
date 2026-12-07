@@ -10,6 +10,7 @@ import WebSocket from 'ws';
 import { generateMap } from '../shared/world.js';
 import { makeWeapon, xpForLevel } from '../shared/items.js';
 import { placementProblem } from '../shared/building.js';
+import RIVER from '../shared/data/river.json' with { type: 'json' };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, ms = 8000) {
@@ -144,11 +145,13 @@ test('malformed and hostile messages are shrugged off; stalls, trades and camp s
   b.contact = null;
   const tv = await press(b, () => b.contact?.npc && b.contact);
   assert.ok(!tv.trade.sells.some((x) => x.good === 'meals'), 'camps do not buy cooked meals');
-  assert.match(tv.trade.shop.find((x) => x.id === 'shine').name, /\(40 left\)/);
+  const jars = RIVER.camps.trader.stockPerHour.shine;   // (a trickle now: the stills out in the country are where it's made)
+  assert.ok(jars > 0 && jars < 45);
+  assert.ok(tv.trade.shop.find((x) => x.id === 'shine').name.includes(`(${jars} left)`));
   for (let k = 0; k < 45; k++) b.send({ t: 'trade', npcId: tv.npc, action: 'buy', item: 'shine' });
   await b.toast(/Sold out for now/);
-  await until(() => b.you.shine === 40);   // forty jars, then the shelf is bare
+  await until(() => b.you.shine === jars);   // that many jars, then the shelf is bare
   await sleep(300);
-  assert.equal(b.you.shine, 40);
+  assert.equal(b.you.shine, jars);
   assert.equal(exited, false);
 });

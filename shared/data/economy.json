@@ -17,7 +17,8 @@
     "tech": 7,
     "honey": 9,
     "shine": 15,
-    "hide": 13
+    "hide": 13,
+    "jerky": 14
   },
   "shop": {
     "_about": "What trading posts sell besides goods. kind: good (adds to your goods), tool, medkit, ammo.",

@@ -9,7 +9,7 @@ export function fillBox(g, b, X, Z, min = 1) {
 }
 /** Map colours: state routes amber, main roads light, streets a shade darker, dirt tracks brown. */
 const roadColor = (r) => (r.dirt ? COL.dirt : r.hw ? COL.route : (r.width || 12) >= 8 ? COL.road : COL.street);
-const HIDDEN = new Set(['furn', 'yard', 'deckslab', 'border', 'cover', 'rock', 'car', 'terminal', 'boulder', 'cactus', 'canopy', 'caveroof', 'jetty', 'scrub', 'tree', 'pine', 'rail', 'tower', 'beacon', 'pole', 'fence', 'equipment', 'marker', 'windsock', 'plane']);
+const HIDDEN = new Set(['furn', 'yard', 'encamp', 'deckslab', 'border', 'cover', 'rock', 'car', 'terminal', 'boulder', 'cactus', 'canopy', 'caveroof', 'jetty', 'scrub', 'tree', 'pine', 'rail', 'tower', 'beacon', 'pole', 'fence', 'equipment', 'marker', 'windsock', 'plane']);
 const boxColor = (b) => (b.type === 'solar' ? '#2b3a5c' : b.type === 'tank' ? '#d8dde2' : b.type === 'housewall' || b.type === 'crate' ? COL.house : b.type === 'farmhouse' || b.type === 'barn' ? COL.farm : b.type === 'home' ? COL.home : b.type === 'civic' ? COL.civic : COL.building);
 // Label chips: solid panels with sharp text (no outlines or glows).
 const PLACE_INK = { pawn: '#ffd27a', airstrip: '#ffffff', sheriff: '#9cc3ff', 'fire station': '#ff9f8a', hospital: '#ff9f8a', 'gas station': '#ffd27a', prison: '#c9b8ff', overlook: '#9fe39f', park: '#9fe39f', campground: '#9fe39f', 'post office': '#e8e8e8', school: '#ffe08a' };
@@ -150,6 +150,7 @@ export const ICONS = {
   lz: { color: '#cfcfcf', glyph: 'L', label: 'Landing zone' },
   died: { color: '#ff4d4d', glyph: '✕', label: 'Where you died' },
   site: { color: '#ffc53d', glyph: '◆', label: 'Place to loot (grey: cleared)' },
+  local: { color: '#e6dcc3', glyph: '▲', label: 'Locals\' camp (amber: told to leave · red: hostile · grey: empty)' },
 };
 /** Draw an icon: a coloured badge, a dark outline, and its symbol (radius s). */
 export function drawIcon(g, x, y, key, s = 7, color = null) {

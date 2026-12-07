@@ -1681,6 +1681,17 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       return rd >= (w.minFromRoad ?? LOCALS.minFromRoad) && rd <= (w.maxFromRoad ?? LOCALS.maxFromRoad);
     };
     // Everywhere a camp could stand, and which kinds would.
+    // Which bank of the river a place is on. Most of the towns stand on one bank: that is the county's own.
+    const bank = (x, z) => {
+      if (!river) return 1;
+      let best = Infinity, side = 1;
+      for (let i = 0; i < river.pts.length - 1; i++) {
+        const [ax, az] = river.pts[i], [bx, bz] = river.pts[i + 1], d = segDist(x, z, ax, az, bx, bz).d;
+        if (d < best) { best = d; side = (bx - ax) * (z - az) - (bz - az) * (x - ax) >= 0 ? 1 : -1; }
+      }
+      return side;
+    };
+    const ownBank = towns.reduce((n, t) => n + bank(t.x, t.z), 0) >= 0 ? 1 : -1;
     const pool = [], mb = LOCALS.minFromBuilding;
     for (let i = 0; i < (LOCALS.tries ?? 3200); i++) {
       const x = (lr() * 2 - 1) * (half - 700), z = (lr() * 2 - 1) * (half - 700), y = terrain.exact(x, z);
@@ -1696,7 +1707,7 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       if (solidAt(x - mb, z - mb, x + mb, z + mb) || nearRail(x, z, 60) || terrain.underDeck(x, z, 80) || !freeRect(x - 22, z - 22, x + 22, z + 22, 4)) continue;
       if (camps.some((q) => Math.hypot(q.x - x, q.z - z) < LOCALS.minFromRiverCamp) || [...docks, ...landingZones].some((q) => Math.hypot(q.x - x, q.z - z) < LOCALS.minFromLanding)) continue;
       if ((LOCALS.keepOut || []).some(([kx, kz, kr]) => Math.hypot(kx - x, kz - z) < kr)) continue;
-      pool.push({ x, z, kinds, b });
+      pool.push({ x, z, kinds, b, far: bank(x, z) !== ownBank });
     }
     /** Lay one camp out round its fire at (x, z): the record for `locals`, or null if the ground won't take it. */
     const layCamp = (key, K, x, z) => {
@@ -1766,15 +1777,25 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       // (a kind with a second choice of country takes its first choice while there is any: hunters up in the hills before the farmland)
       const all = pool.filter((q) => q.kinds.includes(key)), first = K.where.orBiome ? all.filter((q) => atLeast(q.b, K.where.biome)) : all;
       return { key, K, sites: [...first, ...all.filter((q) => !first.includes(q))], want: Math.max(1, Math.round(LOCALS.count * K.weight / total)) };
-    }).sort((a, b) => a.sites.length - b.sites.length);
+    }).map((o) => ({ ...o, room: o.sites.filter((q) => !q.far || LOCALS.farBankShare == null).length })).sort((a, b) => a.room - b.room);
     for (const { key, K, sites, want } of order) {
       let n = 0;
-      for (const q of sites) {
-        if (n >= want || locals.length >= LOCALS.count) break;
-        if (q.used || locals.some((c) => Math.hypot(c.x - q.x, c.z - q.z) < LOCALS.minApart)) continue;
-        const c = layCamp(key, K, q.x, q.z);
-        if (c) { locals.push(c); q.used = true; n++; }
+      const take = (fits, upTo) => {
+        for (const q of sites) {
+          if (n >= upTo || locals.length >= LOCALS.count) break;
+          if (!fits(q) || q.used || locals.some((c) => Math.hypot(c.x - q.x, c.z - q.z) < LOCALS.minApart)) continue;
+          const c = layCamp(key, K, q.x, q.z);
+          if (c) { locals.push(c); q.used = true; n++; }
+        }
+      };
+      // Most of each kind stand on the county's own bank of the river, a share of them across it
+      // (farBankShare), and any still owed wherever there is room.
+      if (LOCALS.farBankShare != null) {
+        const across = Math.floor(want * LOCALS.farBankShare);
+        take((q) => !q.far, want - across);
+        take((q) => q.far, n + across);
       }
+      take(() => true, want);
     }
   }
 

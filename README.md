@@ -89,6 +89,13 @@ marker** (a room, house, cave, vehicle or open ground) and **level up**, and the
   - **A broken home becomes a ruin,** not a loss: it keeps its level and upgrades, and you rebuild it
     with a hammer. Your away log tells you what happened while you were gone.
 - AI "Rogues" patrol the city, fight anyone they see, and drop parts, tech, intel and ammo.
+- **Locals' camps** stand out in the country (timber crews, deer hunters, moonshiners, beekeepers, trappers,
+  scrappers, hog hunters): not soldiers, and not hostile until you make them so. Step on a camp's ground and
+  whoever sees you tells you once to leave, with a count; go and nothing happens. Stay, shoot, hurt one of
+  them or be seen taking from their stores, and the camp turns on you until you've been gone a while. They
+  want you gone, not dead: get well clear of their ground and they stop shooting, unless you shot at them or
+  hurt one of them. Each kind keeps something by its fire you get nowhere else, or far more of it than
+  anywhere else.
 
 ## Play the test build
 
@@ -114,7 +121,7 @@ npm start            # http://localhost:8080  (lobby + 2 worlds)
 
 Open the URL in several browser tabs (or on several machines on your network) to play against
 each other. Options are environment variables: `PORT`, `SEED` (map), `WORLD_SIZE` (metres, default 30000; smaller maps crop the same 1:1 layout around Bristol),
-`BOTS` (roaming rogues kept around each player, default 5), `SUPPLY_EVERY_MS` (supply drop
+`BOTS` (roaming rogues kept around each player, default 6), `LOCALS` (`0`: the locals' camps stand empty; what they are and how they behave is in `shared/data/locals.json`), `SUPPLY_EVERY_MS` (supply drop
 interval), `EXTRACT_HOLD_MS` (how long to hold an extraction, default 90000), `DATA_FILE` (where world 1 is saved; default `data/world.json`; other worlds and the lobby's accounts sit next to it), `WORLDS` (how many worlds the lobby runs, default 2), `WORLD_CAP` (players per world, default 40). `npm run start:world` runs a single world without the lobby.
 
 ## The real-world map

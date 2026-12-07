@@ -41,7 +41,9 @@
       "sightRange": 55,
       "weapon": "carbine",
       "aim": 0.6
-    }
+    },
+    "ambient": 6,
+    "_ambient": "ambient: how many roaming Rogues are kept around each player (in squads of 2-4). It was 12 before the locals' camps (locals.json) took over half the countryside. The BOTS environment variable overrides it."
   },
   "crewMax": 6,
   "downed": {

@@ -97,10 +97,11 @@
         "medkit": 30,
         "ammo": 14
       },
+      "_stock": "Honey, moonshine and hides only trickle through the river camps now: the bee yards, stills and trappers' camps out in the country (locals.json) are where they are made, by the case.",
       "stockPerHour": {
-        "honey": 40,
-        "shine": 40,
-        "hide": 30,
+        "honey": 16,
+        "shine": 12,
+        "hide": 10,
         "fish": 60
       }
     }

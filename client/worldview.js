@@ -98,7 +98,7 @@ export function toGeometry(buf) {
  * times too bright: lawns the colour of straw, pale roads, and nothing for the sun to pick out.
  */
 const albedo = (c) => [c[0] ** 2.2, c[1] ** 2.2, c[2] ** 2.2];
-const CLAY = albedo([0.52, 0.34, 0.22]);
+const CLAY = albedo([0.52, 0.34, 0.22]), YARD_DIRT = albedo([0.5, 0.4, 0.29]);
 const SOIL = Object.fromEntries(Object.entries(GROUND).map(([k, c]) => [k, albedo(c)]));
 export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: far0 = 1500, mobile = false, land = null } = {}) {
   let viewRange = view0, farRange = far0;   // changeable while playing (the Graphics setting)
@@ -698,6 +698,12 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
    * each is cut in two (from its +x corner to its +z corner) are the ones shared/terrain.js height()
    * measures, so everything that stands on the ground stands on these triangles: change both or neither.
    */
+  /** How worn the ground is by a locals' camp (shared/data/locals.json), 0..1: bare within a few steps of the fire, nothing past 20 m. */
+  const yardWear = (x, z) => {
+    let k = 0;
+    for (const c of map.locals || []) { if (Math.abs(c.x - x) > 20 || Math.abs(c.z - z) > 20) continue; k = Math.max(k, Math.min(1, (20 - Math.hypot(c.x - x, c.z - z)) / 10)); }
+    return k;
+  };
   function buildTerrain(x0, z0) {
     const STEP = 8, N = CHUNK / STEP;
     const pos = [], col = [], idx = [], mat = [];
@@ -711,6 +717,9 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
       // Slopes: bare red clay on the steep faces (bluffs, ravines, river banks), as in the real county.
       const sl = Math.hypot(terrain.drawn(x + STEP, z) - terrain.drawn(x - STEP, z), terrain.drawn(x, z + STEP) - terrain.drawn(x, z - STEP)) / (2 * STEP);
       if (h > 0.4 && sl > 0.18) { const k = Math.min(1, (sl - 0.18) / 0.4) * 0.7; c = [c[0] + (CLAY[0] - c[0]) * k, c[1] + (CLAY[1] - c[1]) * k, c[2] + (CLAY[2] - c[2]) * k]; }
+      // A camp's yard is trodden to bare dirt round its fire, fading out past its shelters.
+      const worn = yardWear(x, z);
+      if (worn > 0) { const k = worn * 0.85; c = [c[0] + (YARD_DIRT[0] - c[0]) * k, c[1] + (YARD_DIRT[1] - c[1]) * k, c[2] + (YARD_DIRT[2] - c[2]) * k]; }
       const v = 0.94 + (((i * 7 + j * 13) % 5) / 40);
       col.push(c[0] * v, c[1] * v, c[2] * v);
       // What the ground is made of here: woods (forest floor and leaves), sand, bare dirt, grass.
@@ -718,6 +727,7 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
       const steep = h > 0.4 && sl > 0.18 ? Math.min(1, (sl - 0.18) / 0.4) : 0;
       let mw = cv === 1 || cv === 9 ? [1, 0, 0, 0.15] : cv === 6 ? [0, 1, 0.2, 0] : cv === 4 ? [0, 0, 0.45, 0.55] : cv === 5 ? [0, 0.1, 0.25, 0.65] : cv === 2 ? [0.35, 0.1, 0.1, 0.45] : [0, 0, 0.05, 1];
       if (steep) mw = mw.map((m, k) => m * (1 - steep) + (k === 2 ? steep : 0));
+      if (worn > 0) mw = mw.map((m, k) => m * (1 - worn) + (k === 2 ? worn : 0));
       mat.push(...mw);
     }
     for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
@@ -995,6 +1005,14 @@ vBlade = position.y;
       }
       for (let x = Math.floor(b.minX) - cx + GRASS_FAR; x <= Math.ceil(b.maxX) - cx + GRASS_FAR; x++) for (let z = Math.floor(b.minZ) - cz + GRASS_FAR; z <= Math.ceil(b.maxZ) - cz + GRASS_FAR; z++) if (x >= 0 && z >= 0 && x < N && z < N) blocked[z * N + x] = 1;
     }
+    // (Nor in a camp's yard: trodden bare out to its shelters, ragged at the edge.)
+    for (const c of map.locals || []) {
+      if (Math.abs(c.x - cx) > GRASS_FAR + 16 || Math.abs(c.z - cz) > GRASS_FAR + 16) continue;
+      for (let x = Math.floor(c.x - 15); x <= Math.ceil(c.x + 15); x++) for (let z = Math.floor(c.z - 15); z <= Math.ceil(c.z + 15); z++) {
+        const i = x - cx + GRASS_FAR, j = z - cz + GRASS_FAR;
+        if (i >= 0 && j >= 0 && i < N && j < N && Math.hypot(x + 0.5 - c.x, z + 0.5 - c.z) < 11 + ghash(x, z, 5) * 4) blocked[j * N + i] = 1;
+      }
+    }
     const roads = map.roadsNear(cx, cz, GRASS_FAR + 12);
     // (Each road's box first, so most cells skip the distance sums: this runs for every grass cell.)
     const rb = roads.map((r) => { const w = (r.width || 8) / 2 + 0.6; return [Math.min(r.x1, r.x2) - w, Math.min(r.z1, r.z2) - w, Math.max(r.x1, r.x2) + w, Math.max(r.z1, r.z2) + w]; });
@@ -1109,9 +1127,12 @@ vBlade = position.y;
    * decoration you walk through like the grass, the same for everyone (placed by a hash of where).
    * Kept off roads, out of buildings and from right against a tree. [x, y, z, size, turn] each.
    */
+  const CAMP_YARD = 16.5;   // metres out from a camp's fire
   function understory(x0, z0) {
     if (!terrain.hasCover) return [];
     const out = [], STEP = mobile ? 9 : 6.5, roads = map.roadsNear(x0 + CHUNK / 2, z0 + CHUNK / 2, CHUNK);
+    // (A camp's yard is trodden bare: nothing grows between its fire and what stands round it.)
+    const yards = (map.locals || []).filter((c) => c.x > x0 - CAMP_YARD && c.x < x0 + CHUNK + CAMP_YARD && c.z > z0 - CAMP_YARD && c.z < z0 + CHUNK + CAMP_YARD);
     const nearRoad = (x, z) => roads.some((r) => { const dx = r.x2 - r.x1, dz = r.z2 - r.z1, l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - r.x1) * dx + (z - r.z1) * dz) / l2)); return Math.hypot(r.x1 + dx * t - x, r.z1 + dz * t - z) < (r.width || 8) / 2 + 2; });
     for (let gx = x0; gx < x0 + CHUNK; gx += STEP) for (let gz = z0; gz < z0 + CHUNK; gz += STEP) {
       const h1 = hash((Math.floor(gx * 7.3) * 73856093) ^ (Math.floor(gz * 7.3) * 19349663)) / 4294967296;
@@ -1120,6 +1141,7 @@ vBlade = position.y;
       const h2 = hash(Math.floor(h1 * 1e9)) / 4294967296, h3 = hash(Math.floor(h2 * 1e9) + 7) / 4294967296;
       const x = gx + (h2 - 0.5) * STEP * 0.9, z = gz + (h3 - 0.5) * STEP * 0.9, y = terrain.drawn(x, z);
       if (y < 0.4 || nearRoad(x, z) || map.grid.near(x, z, 1.2).some((b) => !b.nature || Math.hypot((b.minX + b.maxX) / 2 - x, (b.minZ + b.maxZ) / 2 - z) < 1.0)) continue;
+      if (yards.some((c) => Math.hypot(c.x - x, c.z - z) < CAMP_YARD)) continue;
       out.push(x, y, z, 0.75 + h2 * 0.7, h3 * Math.PI * 2);
     }
     return out;
@@ -1261,7 +1283,7 @@ vBlade = position.y;
     }
     return list;
   }
-  const FAR_SKIP = new Set(['terminal', 'rail', 'border', 'cover', 'rock', 'car', 'crate', 'scrub', 'cactus', 'boulder', 'jetty', 'canopy', 'caveroof', 'ladder', 'yard', 'furn']);   // (too small to see from there, or indoors)
+  const FAR_SKIP = new Set(['terminal', 'rail', 'border', 'cover', 'rock', 'car', 'crate', 'scrub', 'cactus', 'boulder', 'jetty', 'canopy', 'caveroof', 'ladder', 'yard', 'encamp', 'furn']);   // (too small to see from there, or indoors)
   /** The same buildings as plain boxes with their roofs, and the trees as bare crowns. No ground. */
   function buildFar(cx, cz) {
     const x0 = cx * CHUNK, z0 = cz * CHUNK;

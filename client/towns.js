@@ -209,6 +209,10 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
   const roadClear = (x, z, gap) => { const n = nearestRoad(x, z, 30); return !n || n.d > (n.r.width || 8) / 2 + gap; };
   const inTown = (x, z) => (map.terrain.hasCover ? map.terrain.cover(x, z) === COVER.town : map.towns.some((t) => x > t.rect.minX && x < t.rect.maxX && z > t.rect.minZ && z < t.rect.maxZ));
 
+  // The camps out in the woods (shared/world.js `locals`): each fire throws its light on the ground at night.
+  const fires = new Map();
+  for (const c of map.locals || []) { const k = `${Math.floor(c.x / CELL)},${Math.floor(c.z / CELL)}`; if (!fires.has(k)) fires.set(k, []); fires.get(k).push([c.x, c.z]); }
+
   function buildCell(cx, cz) {
     const grp = new THREE.Group(), mats = [], lights = [], hydrants = [], stripes = [], details = [];
     const lot = { pos: [], uv: [], idx: [] }, walk = { pos: [], uv: [], idx: [] }, paved = [];   // paved: [corner x, z, along x, z, across x, z, a0, a1, b0, b1], for the grass
@@ -346,8 +350,12 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
         lights.forEach(([x, z, yaw], i) => { q.setFromAxisAngle(up, yaw); im.setMatrixAt(i, m4.compose(new THREE.Vector3(x, ground(x, z), z), q, one)); });
         im.castShadow = geo === GEO.pole; detail(im, mid);
       }
+    }
+    const campFires = fires.get(`${cx},${cz}`) || [];
+    if (lights.length || campFires.length) {
       const pool = { pos: [], uv: [], idx: [] };
       for (const [x, z, yaw] of lights) poolPatch(pool, ground, x + Math.sin(yaw) * 1.7, z + Math.cos(yaw) * 1.7);   // (under the lamp's head, out on its arm)
+      for (const [x, z] of campFires) poolPatch(pool, ground, x, z);
       const pg = new THREE.BufferGeometry(); pg.userData.cellOwn = true;
       pg.setAttribute('position', new THREE.Float32BufferAttribute(pool.pos, 3)); pg.setAttribute('uv', new THREE.Float32BufferAttribute(pool.uv, 2)); pg.setIndex(pool.idx);
       const pm = new THREE.Mesh(pg, MAT.pool); pm.renderOrder = -1; pm.onBeforeRender = poolTone; detail(pm, mid);

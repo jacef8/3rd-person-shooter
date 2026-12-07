@@ -4,6 +4,7 @@
 import { hash, pick, newBuf, pushBox, frameOf, wallRuns } from './geo.js';
 import { styleOf, condOf, wallFinish, ceilingFinish, floorFinish, pushRooms, pushShackRoofFrame, windowsOf, shopFront, WIN, PLY } from './interior.js';
 import { pushYard, pushOutside } from './exterior.js';
+import { pushCamp } from './camps.js';
 export { hash, pick, newBuf, pushBox };
 
 export const CHUNK = 160;
@@ -567,6 +568,7 @@ export function buildChunkBuffers({ boxes, bldgs, homes = [], ownHouse = null })
     if (b.type === 'ladder') { pushLadder(B.plain, b); continue; }
     if (b.type === 'furn') { pushFurniture(B.furn, b); continue; }
     if (b.type === 'yard') { pushYard(B, b); continue; }
+    if (b.type === 'encamp') { pushCamp(B, b); continue; }
     if (b.ramp && b.type === 'jetty') { pushSteps(B.planks, B.plain, b, COLORS.jetty); continue; }
     const [c, tex] = paint(b, ownHouse);
     // A real building's pieces: the side of a wall that looks into a room is the room's wall, the
