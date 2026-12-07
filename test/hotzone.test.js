@@ -72,7 +72,8 @@ test('a hot zone: crate loot is hot, pinged, refused by the taxi, and secured at
   a.send({ t: 'interact' });
   await until(() => a.you.inv.pack.some((i) => i.hot));
   assert.ok(a.you.inv.pack.some((i) => i.kind === 'lockbox' && i.hot), 'a hot lockbox');
-  assert.ok(a.you.inv.pack.some((i) => i.kind === 'weapon' && i.hot), 'a hot gun');
+  const gun = a.you.inv.pack.find((i) => i.kind === 'weapon' && i.hot);   // a hot-zone build, or one time in four a rocket launcher
+  assert.ok(gun, 'a hot gun');
   await until(() => b.msgs.some((m) => m.t === 'alert' && m.hot));
   await until(() => a.hz.crates.find((c) => c.id === c0.id).opened);
   // Caches are hidden all through the zone too (no beam: they're flagged hot in the snapshot).
@@ -93,7 +94,7 @@ test('a hot zone: crate loot is hot, pinged, refused by the taxi, and secured at
   a.send({ t: 'dev', x: h.crate.x + 1, z: h.crate.z });
   await a.toast(/Hot loot secured/);
   await until(() => !a.you.inv.pack.some((i) => i.hot) && a.you.cash > cash);
-  assert.ok(a.you.inv.pack.some((i) => i.kind === 'weapon' && /hot-zone build/.test(i.name)), 'kept the gun');
+  assert.ok(a.you.inv.pack.some((i) => i.id === gun.id && !i.hot), 'kept the gun');
   // The taxi to the stop nearest the zone drops you at least a mile out from it.
   await until(() => b.air && b.air.mode === null, 30000);
   const stops = [...map.landingZones.map((l) => ({ id: `lz${l.id}`, x: l.x, z: l.z })), ...map.contacts.map((c) => ({ id: `ct${c.id}`, x: c.x, z: c.z }))];
