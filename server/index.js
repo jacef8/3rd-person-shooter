@@ -247,7 +247,7 @@ function checkPlacement(si, e) {
   const self = map.buildings.find((b) => b.si === si);
   // (what's inside it now, its counter or its shelves, is made with it, so it doesn't count)
   const ownInside = (b) => self && (b.minX + b.maxX) / 2 > self.minX && (b.minX + b.maxX) / 2 < self.maxX && (b.minZ + b.maxZ) / 2 > self.minZ && (b.minZ + b.maxZ) / 2 < self.maxZ;
-  const inWay = map.grid.rect(minX - 0.5, minZ - 0.5, maxX + 0.5, maxZ + 0.5, [], true).find((b) => !NATURE.has(b.type) && !(self && b.bldg === self.bldg) && !ownInside(b) && !(b.houseId == null && b.type === 'door'));
+  const inWay = map.grid.rect(minX - 0.5, minZ - 0.5, maxX + 0.5, maxZ + 0.5, [], true).find((b) => !NATURE.has(b.type) && b.type !== 'yard' && !(self && b.bldg === self.bldg) && !ownInside(b) && !(b.houseId == null && b.type === 'door'));   // (what stands in a yard goes where there is room for it, once the buildings are in: it never stops one)
   if (inWay) {
     const other = map.buildings.find((q) => q.bldg === inWay.bldg);
     return { ok: false, why: other ? `It overlaps ${other.name || 'another building'}: the game would leave one of them out` : `It overlaps a ${inWay.type}` };

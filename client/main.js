@@ -18,6 +18,7 @@ import { withCounty } from '/shared/county.js';
 import { withEdits } from '/shared/edits.js';
 import { createEnvironment, worldClock, clockLabel, LOOK } from '/daynight.js';
 import { installRoomLight, roomShape, setRoom } from '/roomlight.js';
+import { styleOf as roomStyle } from '/interior.js';
 import { createPost, gradeGLSL, GRADE } from '/post.js';
 import { OUTFITS as LOOK_OUTFITS, DYES, cleanLook } from '/shared/looks.js';
 import { Sky as EnvSky } from '/addons/objects/Sky.js';
@@ -233,6 +234,7 @@ let envRT = null, envAt = 0, envClouds = -1;
 // back up off the floor. (The day's bounce is plain grey: any warmth in it and a white ceiling, lit by
 // nothing else, came out khaki.)
 const ROOM_LIGHT = new THREE.Color(0xd8d2c4), ROOM_BOUNCE = new THREE.Color(0xa8a8a8), ROOM_NIGHT = new THREE.Color(0x787b83), ROOM_NIGHT_BOUNCE = new THREE.Color(0x45474c);
+const ROOM_LAMP = new THREE.Color(0xe0d4c0), ROOM_LAMP_BOUNCE = new THREE.Color(0x857a6c);   // lamplight: a room whose lamps are on (client/interior.js: a kept or a worn building, not a derelict one)
 function updateSkyLight(now) {
   const es = state.env?.state;
   if (!es || /[?&]noenv\b/.test(location.search)) return;   // (testing: without the sky light)
@@ -1844,7 +1846,7 @@ function feedLine(text) {
 // ------------------------------------------------------------------ minimap
 const MM_COLORS = { home: '#9a9186', civic: '#a65f4b', rail: 'rgba(0,0,0,0)', roomwall: '#8a8a86', vehiclebody: '#d6c79a', dam: '#999', scrub: '#55603a', pine: '#1f3a24', boulder: '#6a6560', adobe: '#a88a64', cactus: '#3f6a33', cavewall: '#5a5550', caveroof: 'rgba(0,0,0,0)', rockwall: '#8c7258', logwall: '#5a3d24', plankwall: '#7a5e3e', canopy: 'rgba(0,0,0,0)', jetty: '#7a5e3e', building: '#9aa0a8', warehouse: '#8d939b', farmhouse: '#6b5a44', barn: '#6b3a30', housewall: '#a8774c', crate: '#ff8a2a', tree: '#2c4a26', rock: '#555', car: '#5a3434', cover: '#3a3f44', terminal: '#16c2ff', border: '#000' };
 const mmTerrain = { canvas: null, x: 0, z: 0, span: 1 };
-const MM_HIDE = new Set(['furn', 'tree', 'pine', 'scrub', 'bush', 'cactus', 'boulder', 'rock', 'canopy', 'caveroof', 'rail', 'border', 'cover', 'terminal', 'pole', 'fence', 'marker', 'windsock', 'deckslab']);
+const MM_HIDE = new Set(['furn', 'yard', 'tree', 'pine', 'scrub', 'bush', 'cactus', 'boulder', 'rock', 'canopy', 'caveroof', 'rail', 'border', 'cover', 'terminal', 'pole', 'fence', 'marker', 'windsock', 'deckslab']);
 function drawMinimap() {
   const c = $('minimap'), g = c.getContext('2d');
   const R = 100, view = 80;   // metres shown radius
@@ -6643,7 +6645,7 @@ function frame(now) {
     const cx = camera.position.x, cz = camera.position.z;
     const under = (state.view.roofOver(cx, cz) > camera.position.y && state.view.roofAt(cx, cz)) || state.map.buildings.find((q) => cx > q.minX && cx < q.maxX && cz > q.minZ && cz < q.maxZ && camera.position.y < q.top && insideBuilding(q, cx, cz, 0.1)) || null;
     const roofed = !!under;
-    if (under && under !== state.roomOf) { state.roomOf = under; state.room = roomShape(under, under.rise || 0); }   // (kept on the way out, while its light fades)
+    if (under && under !== state.roomOf) { state.roomOf = under; state.room = roomShape(under, under.rise || 0); state.roomLit = under.rise !== undefined || roomStyle(under).lit; }   // (kept on the way out, while its light fades)
     state.skyIn = (state.skyIn ?? 1) + ((roofed ? 0.25 : 1) - (state.skyIn ?? 1)) * Math.min(1, dt * 4);
     // Under a roof by day, eyes adjust as they do at night: the picture is developed a little brighter,
     // so the daylight outside the doorway glares, as it really does. (Not at night: there is no bright
@@ -6659,11 +6661,16 @@ function frame(now) {
     // turned up to fill a room, painted pale walls electric blue over a black floor and ceiling.
     // It stops at the room's walls: the land outside the doorway keeps the light it has.
     if (roomProbe) {
-      const fill = hemi.intensity * (LOOK.roomFill - nightK) * (1 + LOOK.indoors * nightK);   // (by night the room's light carries what the brighter picture does by day)
-      roomSky.copy(hemi.color).lerp(ROOM_LIGHT, LOOK.room * (1 - nightK)).lerp(ROOM_NIGHT, nightK).multiplyScalar(fill);
-      roomFloor.copy(hemi.groundColor).lerp(ROOM_BOUNCE, LOOK.room * (1 - nightK)).lerp(ROOM_NIGHT_BOUNCE, nightK).multiplyScalar(fill);
+      // Lamps on in the room (a place somebody keeps): it is lit warm whatever the hour, and about as
+      // bright by day as by night. (Lamplight is a far brighter colour than a dark room's grey, so by
+      // night it needs less of the fill, not more; by day it adds to the daylight.)
+      const lit = state.roomLit ? 1 : 0, lampK = lit * Math.max(nightK, LOOK.roomLampTint);
+      const fill = hemi.intensity * (LOOK.roomFill - nightK) * (1 + LOOK.indoors * nightK) * (1 + lit * (LOOK.roomLampDay * (1 - nightK) + LOOK.roomLamp * nightK));   // (by night the room's light carries what the brighter picture does by day)
+      roomSky.copy(hemi.color).lerp(ROOM_LIGHT, LOOK.room * (1 - nightK)).lerp(ROOM_NIGHT, nightK).lerp(ROOM_LAMP, lampK).multiplyScalar(fill);
+      roomFloor.copy(hemi.groundColor).lerp(ROOM_BOUNCE, LOOK.room * (1 - nightK)).lerp(ROOM_NIGHT_BOUNCE, nightK).lerp(ROOM_LAMP_BOUNCE, lampK).multiplyScalar(fill);
       setRoom(roomProbe, state.room, camera.position, inK > 0.004 ? inK : 0, roomSky, roomFloor);
     }
+    state.view.setRoomSky(state.env.state.horizon, nightK);
     updateLanterns(now);
     if (now - (state.clockShown || 0) > 1000) { state.clockShown = now; $('whereClock').textContent = clockLabel(state.env.state.clock); }
   }

@@ -1,6 +1,10 @@
 // Building geometry for the near world (walls, roofs, shop fronts, house trim, furniture) as plain
 // arrays. No three.js and no page here, so the same code runs in a background worker
 // (client/chunkworker.js) as well as on the page (client/worldview.js).
+import { hash, pick, newBuf, pushBox, frameOf, wallRuns } from './geo.js';
+import { styleOf, condOf, wallFinish, ceilingFinish, floorFinish, pushRooms, pushShackRoofFrame, windowsOf, shopFront, WIN, PLY } from './interior.js';
+import { pushYard, pushOutside } from './exterior.js';
+export { hash, pick, newBuf, pushBox };
 
 export const CHUNK = 160;
 export const TREE_FULL = 70;   // trees in chunks within this many metres get the full build
@@ -41,49 +45,20 @@ export const GROUND = {
   swamp: [0.2, 0.26, 0.15], sand: [0.78, 0.72, 0.55], mud: [0.29, 0.26, 0.19], road: [0.24, 0.25, 0.26], dirt: [0.56, 0.47, 0.33], town: [0.3, 0.31, 0.33],
 };
 export const CAR_COLORS = [[0.48, 0.13, 0.13], [0.16, 0.25, 0.42], [0.27, 0.27, 0.27], [0.73, 0.71, 0.6], [0.18, 0.35, 0.23]];
-export const hash = (id) => (Math.imul(id | 0, 2654435761 | 0) >>> 0);
-export const pick = (list, id) => list[hash(id) % list.length];
-
 /**
- * Append a box to flat geometry arrays. A turned box is built in its own frame and turned into place.
- * `tile`: metres of wall to one repeat of its texture (0: plain). `topTile`: the same for its top (a
- * deck's boards, laid by where it is, so decks side by side line up; on a turned deck, a pier or a
- * flight of steps, laid across it); tops are plain otherwise.
- * `under`: [buffer, colour] for its underside, where that is a room's ceiling.
+ * A paint colour as two years of weather and nobody leave it (`cd`: shared/bldg.js condOf): a worn place
+ * a little faded; a derelict one faded hard toward grey, and dirty. The walls and roofs seen from far off
+ * (client/worldview.js buildFar) take the same, so a place doesn't change colour as you come up to it.
  */
-export function pushBox(buf, b, color, tile, noBottom = false, topTile = 0, under = null) {
-  const turned = b.ang !== undefined;
-  const { minX, minZ, maxX, maxZ } = turned ? { minX: -b.hw, minZ: -b.hd, maxX: b.hw, maxZ: b.hd } : b;
-  const ca = turned ? b.ca : 1, sa = turned ? b.sa : 0, ox = turned ? b.cx : 0, oz = turned ? b.cz : 0;
-  const y0 = b.y0 || 0, h = y0 + b.h;
-  const lay = turned ? ((ox * 0.37 + oz * 0.61) % 1 + 1) % 1 : 0;   // (a turned deck's boards start somewhere of their own, so a flight of steps isn't one board repeated)
-  const faces = [
-    // normal, 4 corners (counter-clockwise from outside), uv size
-    [[1, 0, 0], [[maxX, y0, maxZ], [maxX, y0, minZ], [maxX, h, minZ], [maxX, h, maxZ]], maxZ - minZ],
-    [[-1, 0, 0], [[minX, y0, minZ], [minX, y0, maxZ], [minX, h, maxZ], [minX, h, minZ]], maxZ - minZ],
-    [[0, 0, 1], [[minX, y0, maxZ], [maxX, y0, maxZ], [maxX, h, maxZ], [minX, h, maxZ]], maxX - minX],
-    [[0, 0, -1], [[maxX, y0, minZ], [minX, y0, minZ], [minX, h, minZ], [maxX, h, minZ]], maxX - minX],
-    [[0, 1, 0], [[minX, h, maxZ], [maxX, h, maxZ], [maxX, h, minZ], [minX, h, minZ]], 0],
-    [[0, -1, 0], [[minX, y0, minZ], [maxX, y0, minZ], [maxX, y0, maxZ], [minX, y0, maxZ]], 0],
-  ];
-  for (const [n, corners, width] of faces) {
-    if (noBottom && n[1] === -1) continue;   // (standing on the floor: its underside is never seen)
-    const top = n[1] === 1, ceil = under && n[1] === -1;
-    const out = ceil ? under[0] : buf, paintIn = ceil ? under[1] : color, base = out.pos.length / 3;
-    corners.forEach(([x, y, z], i) => {
-      out.pos.push(ox + x * ca - z * sa, y, oz + x * sa + z * ca);
-      out.nor.push(n[0] * ca - n[2] * sa, n[1], n[0] * sa + n[2] * ca);
-      const shade = top ? 0.93 : 1;
-      out.col.push(paintIn[0] * shade, paintIn[1] * shade, paintIn[2] * shade);
-      if (out.uv) {
-        if (top && topTile) out.uv.push(turned ? x / topTile + lay : (ox + x * ca - z * sa) / topTile, turned ? z / topTile : (oz + x * sa + z * ca) / topTile);
-        else if (!tile || top || width < 1.2) out.uv.push(0.02, 0.02);   // a plain wall pixel of the texture
-        else out.uv.push(((i === 1 || i === 2) ? width : 0) / tile, (y > y0 ? b.h : 0) / tile);
-      }
-    });
-    out.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-  }
+const DINGE = [0.44, 0.42, 0.36];
+export function weathered(c, cd) {
+  if (!cd) return c;
+  const g = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11, fade = cd === 1 ? 0.15 : 0.38, k = cd === 1 ? 0.95 : 0.84, d = cd === 1 ? 0 : 0.2;
+  return [0, 1, 2].map((i) => (c[i] + (g - c[i]) * fade) * k * (1 - d) + DINGE[i] * d);
 }
+/** Boards over a window: plywood gone grey in the weather, each sheet a little different (`k`: a number of its own). */
+const boardsOf = (k) => { const v = 0.82 + (k % 5) * 0.045; return [(PLY[0] * 0.5 + 0.26) * v, (PLY[1] * 0.5 + 0.24) * v, (PLY[2] * 0.5 + 0.21) * v]; };
+
 /**
  * A flight of timber steps on a ramp box (shared/world.js pierAndSteps): treads and risers of boards
  * between two stringers, from the ramp's foot up to its top. What you walk on is the ramp itself, a
@@ -173,7 +148,7 @@ export function pushFlatRoof(buf, r, wall) {
     const w = x1 - x0, d = z1 - z0;
     if (i === 0 && w * d > 140) {
       for (let k = 0; k < 1 + (seed % 2) + (w * d > 900 ? 1 : 0); k++) {
-        const ux = x0 + w * (0.25 + 0.5 * (((seed >> (k * 3)) % 7) / 7)), uz = z0 + d * (0.25 + 0.5 * (((seed >> (k * 3 + 9)) % 5) / 5));
+        const ux = x0 + w * (0.25 + 0.5 * (((seed >>> (k * 3)) % 7) / 7)), uz = z0 + d * (0.25 + 0.5 * (((seed >>> (k * 3 + 9)) % 5) / 5));   // (>>>: a signed shift put half of these off the edge of the roof, in mid air)
         at(ux - 0.9, uz - 0.7, ux + 0.9, uz + 0.7, top, 1.1, unit);
       }
     }
@@ -186,63 +161,65 @@ export function pushFlatRoof(buf, r, wall) {
  * above. For drawing only.
  */
 export const GLASS = [0.16, 0.22, 0.28], FRAME = [0.14, 0.13, 0.12], KICK = [0.55, 0.54, 0.52], AWNINGS = [[0.55, 0.12, 0.1], [0.12, 0.3, 0.2], [0.14, 0.2, 0.4], [0.3, 0.3, 0.32], [0.5, 0.36, 0.16]];
-export function pushStorefront(buf, r, toward) {
-  const turned = !!r.rects;
-  const pieces = turned ? r.rects : [[r.minX, r.minZ, r.maxX, r.maxZ]];
-  const ca = turned ? Math.cos(r.ang) : 1, sa = turned ? Math.sin(r.ang) : 0, ox = turned ? r.cx : 0, oz = turned ? r.cz : 0;
-  // The road point in the building's own frame; the piece and wall that face it.
-  const tx = toward.x - ox, tz = toward.z - oz, lx = tx * ca + tz * sa, lz = -tx * sa + tz * ca;
-  let best = null;
-  for (const [x0, z0, x1, z1] of pieces) {
-    const cxp = (x0 + x1) / 2, czp = (z0 + z1) / 2;
-    for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const wx = nx ? (nx > 0 ? x1 : x0) : cxp, wz = nz ? (nz > 0 ? z1 : z0) : czp;
-      const score = (lx - wx) * nx + (lz - wz) * nz;   // how far out in front of this wall the road is
-      const len = nx ? z1 - z0 : x1 - x0;
-      if (len > 4 && (!best || score > best.score)) best = { score, nx, nz, wx, wz, len, ux: nz, uz: -nx };
-    }
-  }
-  if (!best || best.score < 1) return;
-  const { nx, nz, wx, wz, len, ux, uz } = best, seed = hash(r.look ?? r.bldg ?? 1), floor = r.floor ?? 0, height = r.top - floor;
-  const at = (u, out, y0, h, w, d, c) => {   // a box centred `u` along the wall, `out` from it
+export function pushStorefront(buf, glass, r, toward, litGlass = glass) {
+  const f = frameOf(r), sf = shopFront(r, f, toward);
+  if (!sf) return;
+  const { nx, nz, wx, wz, len, ux, uz, front, pw, y0, gh, floor, doors, panes, boards, cond } = sf, seed = hash(r.look ?? r.bldg ?? 1);
+  // Somebody still keeps shop here (a named place that is kept up, and the odd other): its lights are on after dark.
+  const open = r.real && cond < 2 && (r.name ? cond === 0 || (seed >>> 11) % 2 === 0 : (seed >>> 11) % 10 < (cond ? 2 : 4)), shopGlass = open ? litGlass : glass;
+  const at = (to, u, out, yy, h, w, d, c) => {   // a box centred `u` along the wall, `out` from it
     const px = wx + ux * u + nx * out, pz = wz + uz * u + nz * out;
     const hw = Math.abs(ux) * w / 2 + Math.abs(nx) * d / 2, hd = Math.abs(uz) * w / 2 + Math.abs(nz) * d / 2;
-    pushBox(buf, { ang: r.ang || 0, ca, sa, cx: ox + px * ca - pz * sa, cz: oz + px * sa + pz * ca, hw, hd, y0, h }, c, 0);
+    pushBox(to, { ang: f.ang, ca: f.ca, sa: f.sa, cx: f.ox + px * f.ca - pz * f.sa, cz: f.oz + px * f.sa + pz * f.ca, hw, hd, y0: yy, h }, c, 0);
   };
-  const front = Math.min(len - 1.2, Math.max(4, len * 0.7)), y0 = floor + 0.5, gh = Math.min(2.3, height - 1.2);
-  if (gh < 1.6) return;
-  // Glass in panes about 2 m wide, framed; the door in the middle.
-  const n = Math.max(2, Math.round(front / 2.1)), pw = front / n;
-  at(0, 0.04, y0 - 0.5, 0.5, front + 0.2, 0.06, KICK);
-  at(0, 0.05, y0 + gh, 0.14, front + 0.2, 0.08, FRAME);
-  for (let i = 0; i < n; i++) {
-    const u = -front / 2 + pw * (i + 0.5);
-    const door = i === Math.floor(n / 2);
-    if (door) { at(u, 0.05, floor, gh + 0.5, Math.min(1.9, pw - 0.1), 0.06, FRAME); at(u, 0.08, floor + 0.08, gh + 0.32, Math.min(1.6, pw - 0.35), 0.03, GLASS); }
-    else at(u, 0.05, y0, gh, pw - 0.12, 0.05, GLASS);
-    at(-front / 2 + pw * i, 0.06, y0, gh, 0.1, 0.07, FRAME);
+  // The front, between its real doorways: a bulkhead under the glass and the head of the frame over it.
+  let spans = [[-front / 2 - 0.1, front / 2 + 0.1]];
+  for (const d of doors) spans = spans.flatMap(([a, b]) => (d.u + 0.95 <= a || d.u - 0.95 >= b ? [[a, b]] : [[a, d.u - 0.95], [d.u + 0.95, b]].filter(([p, q]) => q - p > 0.2)));
+  for (const [a, b] of spans) {
+    at(buf, (a + b) / 2, 0.04, floor, y0 - floor, b - a, 0.06, weathered(KICK, cond));
+    at(buf, (a + b) / 2, 0.05, y0 + gh, 0.14, b - a, 0.08, FRAME);
   }
-  at(front / 2, 0.06, y0, gh, 0.1, 0.07, FRAME);
-  // Awning (most shops have one) over the front.
+  // Glass in panes about 2 m wide, a mullion each side; where a pane is gone, a sheet of plywood on two
+  // battens. (The way in is a real doorway, wherever the building has one: no pane is drawn across it,
+  // and none is made to look like a door that isn't there.)
+  panes.forEach((u, i) => {
+    if (boards[i]) {
+      const ply = boardsOf(hash(seed + i * 91));
+      at(buf, u, 0.085, y0 + 0.02, gh - 0.04, pw - 0.1, 0.03, ply);
+      for (const yy of [y0 + gh * 0.22, y0 + gh * 0.74]) at(buf, u, 0.108, yy, 0.09, pw - 0.06, 0.016, ply.map((v) => v * 0.8));
+    } else at(shopGlass, u, 0.05, y0, gh, pw - 0.12, 0.05, PANE);
+    for (const k of [-1, 1]) at(buf, u + k * (pw / 2 - 0.035), 0.06, y0, gh, 0.07, 0.07, FRAME);
+  });
+  for (const d of doors) {
+    if (Math.abs(d.u) > front / 2 + 1) continue;
+    for (const k of [-1, 1]) at(buf, d.u + k * 0.87, 0.06, floor, d.top - floor + 0.1, 0.12, 0.09, FRAME);
+    at(buf, d.u, 0.06, d.top, 0.14, 1.86, 0.09, FRAME);
+  }
   // Awning (most shops have one) over the front: the canopy and a hanging front edge, kept under the
-  // business sign (towns.js puts it from 3.4 m up).
-  if (seed % 3 !== 0) {
-    const ay = Math.min(y0 + gh + 0.16, floor + 3.05), col = AWNINGS[seed % AWNINGS.length];
-    at(0, 0.55, ay, 0.12, front + 0.4, 1.1, col);
-    at(0, 1.08, ay - 0.28, 0.4, front + 0.4, 0.04, col);
+  // business sign (towns.js puts it from 3.4 m up). Faded where nobody has had it down in two years;
+  // gone, or half gone, from a shop that is derelict.
+  if (seed % 3 !== 0 && !(cond === 2 && (seed >>> 5) % 2 === 0)) {
+    const ay = Math.min(y0 + gh + 0.16, floor + 3.08), col = weathered(AWNINGS[seed % AWNINGS.length], cond), half = cond === 2 && (seed >>> 7) % 2 === 0;
+    const w = half ? (front + 0.4) * 0.55 : front + 0.4, c = half ? ((seed >>> 8) % 2 ? 1 : -1) * (front + 0.4 - w) / 2 : 0;
+    at(buf, c, 0.55, ay, 0.12, w, 1.1, col);
+    at(buf, c, 1.08, ay - 0.28, 0.4, w, 0.04, col);
   }
-  // Upper floors: a window every 3 m.
+  // Upper floors: a window every 3 m (boarded here and there on a derelict building).
   for (let fy = floor + 3.6; fy + 1.6 < r.top - 0.4; fy += 3.4) {
     const m = Math.max(1, Math.floor((len - 2) / 3));
-    for (let i = 0; i < m; i++) at(-((m - 1) * 3) / 2 + i * 3, 0.04, fy + 0.3, 1.4, 1.2, 0.05, GLASS);
+    for (let i = 0; i < m; i++) {
+      const k = hash(seed + i * 29 + Math.round(fy) * 7), u = -((m - 1) * 3) / 2 + i * 3;
+      if (cond === 2 && k % 5 < 2) at(buf, u, 0.045, fy + 0.3, 1.4, 1.2, 0.03, boardsOf(k)); else at(open && (k >>> 7) % 3 === 0 ? litGlass : glass, u, 0.04, fy + 0.3, 1.4, 1.2, 0.05, PANE);
+    }
   }
 }
 /**
  * A house's outside, so it reads as a house and not a box: a block foundation, white corner boards,
  * windows along every wall (a white frame, the glass, a sill and, on some houses, shutters), a frame
  * and a concrete stoop at each door, a porch roof on two posts over the door that faces the road, and
- * an air conditioner by a side wall. All drawing only (the walls are what's solid). `glass` gets the
- * window panes (a shiny material that shows the sky).
+ * its paint, sills and shutters as the weather has left them. All drawing only (the walls are what's
+ * solid). `glass` gets the window panes (a shiny material that shows the sky), `litGlass` those with a
+ * lamp on behind them after dark.
  */
 export const TRIM = [0.93, 0.92, 0.88], SILL = [0.86, 0.85, 0.8], STOOP = [0.62, 0.61, 0.58], FOUND = [0.46, 0.45, 0.43], PANE = [0.06, 0.08, 0.1];
 export const SHUTTERS = [[0.13, 0.22, 0.16], [0.1, 0.11, 0.12], [0.14, 0.2, 0.34], [0.42, 0.13, 0.1], [0.36, 0.33, 0.28]];
@@ -254,6 +231,7 @@ export const BLANKETS = [[0.62, 0.66, 0.72], [0.35, 0.45, 0.62], [0.6, 0.35, 0.3
 // (Stock on a shelf: cartons, tins, sacks and crates in worn colours. As bright primaries they were toy blocks.)
 export const GOODS = [[0.58, 0.37, 0.33], [0.37, 0.44, 0.54], [0.72, 0.64, 0.47], [0.41, 0.49, 0.4], [0.8, 0.79, 0.75], [0.5, 0.42, 0.36], [0.67, 0.53, 0.38]];   // (paler than they look here: a room's dim light deepens a colour)
 export const METAL = [0.55, 0.57, 0.6], DARK = [0.12, 0.12, 0.13], WHITE = [0.9, 0.9, 0.88], STEEL_BLUE = [0.18, 0.32, 0.6], RACK_ORANGE = [0.85, 0.42, 0.12];
+const HAY = [0.76, 0.64, 0.32], TWINE = [0.46, 0.36, 0.2];
 export function pushFurniture(buf, b) {
   const fx = b.fr?.[0] ?? 0, fz = b.fr?.[1] ?? 1, ca = fz, sa = -fx, ang = Math.atan2(-fx, fz);
   const fo = b.fo || 0;   // drawn this far along the way it faces from the middle of its box (a desk: back against the wall, its chair in the box's front part)
@@ -301,6 +279,8 @@ export function pushFurniture(buf, b) {
       P(-L / 4, 0.05, H, 0.02, 0.7, 0.45, METAL);                                 // sink
       P(L / 2 - 0.4, 0.02, H - 0.04, 0.05, 0.62, D, DARK);                         // the stove top
       P(0, -D / 2 + 0.17, 1.45, 0.75, L, 0.34, pick(WOODS, 1).map((c) => c * 1.2));   // wall cupboards
+      for (let i = 1; i < Math.round(L / 0.6); i++) P(-L / 2 + i * (L / Math.round(L / 0.6)), -D / 2 + 0.345, 1.48, 0.69, 0.014, 0.012, pick(WOODS, 1).map((c) => c * 0.62));   // the gaps between their doors
+      P(0, -D / 2 + 0.17, 1.43, 0.025, L + 0.01, 0.36, pick(WOODS, 1).map((c) => c * 0.8));
       for (let i = 0; i < Math.floor(L / 0.6); i++) P(-L / 2 + 0.3 + i * 0.6, D / 2 + 0.005, 0.12, H - 0.25, 0.54, 0.01, pick(WOODS, 1).map((c) => c * 1.35));
       break;
     case 'fridge':
@@ -378,93 +358,101 @@ export function pushFurniture(buf, b) {
       if (two) P(0.1, -0.05, 0.14 + top / 2, top / 2, L - 0.3, D - 0.3, [0.66, 0.52, 0.32]);
       break;
     }
-    case 'hay':
-      for (let yy = 0; yy < H - 0.1; yy += 0.95) P(0, 0, yy, Math.min(0.92, H - yy), L, D, [0.78, 0.66, 0.34].map((c) => c * (0.9 + ((s >> Math.round(yy)) % 3) * 0.06)));
+    case 'hay': {
+      // Square bales (about 0.45 m by 0.9 m, 0.35 m high) stacked in courses, every other course turned;
+      // each bale a shade of its own, with two rounds of twine, and one or two taken off the top.
+      const courses = Math.max(1, Math.round((H - 0.02) / 0.35)), ch = H / courses;
+      for (let i = 0; i < courses; i++) {
+        const across = i % 2 === 1;   // this course's bales lie along the stack, not across it
+        const nu = Math.max(1, Math.round(L / (across ? 0.9 : 0.45))), nv = Math.max(1, Math.round(D / (across ? 0.45 : 0.9))), bw = L / nu, bd = D / nv;
+        for (let a = 0; a < nu; a++) for (let c = 0; c < nv; c++) {
+          const k = hash(s + i * 131 + a * 17 + c * 7), sh = 0.84 + (k % 7) * 0.04;
+          if (i === courses - 1 && courses > 1 && k % 5 === 0) continue;
+          const u = -L / 2 + bw * (a + 0.5), v = -D / 2 + bd * (c + 0.5);
+          P(u, v, i * ch, ch - 0.015, bw - 0.03, bd - 0.03, [HAY[0] * sh, HAY[1] * sh, HAY[2] * sh]);
+          for (const q of [-1, 1]) {
+            if (across) P(u + q * bw / 4, v, i * ch, ch - 0.008, 0.025, bd - 0.015, TWINE);
+            else P(u, v + q * bd / 4, i * ch, ch - 0.008, bw - 0.015, 0.025, TWINE);
+          }
+        }
+      }
       break;
+    }
     default:
       P(0, 0, 0, H, L, D, wood);
   }
 }
-export function pushHouseDetail(buf, glass, r, roofColor) {
+export function pushHouseDetail(buf, glass, r, roofColor, litGlass = glass) {
   const rects = r.rects || [[r.minX, r.minZ, r.maxX, r.maxZ]];
   const turned = !!r.rects, ca = turned ? Math.cos(r.ang) : 1, sa = turned ? Math.sin(r.ang) : 0, ox = turned ? r.cx : 0, oz = turned ? r.cz : 0;
-  const seed = hash(r.look ?? r.bldg ?? 7), floor = r.floor ?? 0, wallTop = r.top - (r.roof ? 0 : 0.3), wallH = wallTop - floor;
+  // (`floor`: where its walls start, below the ground on a real building; `fy`: the ground at its walls, the level of its floor)
+  const seed = hash(r.look ?? r.bldg ?? 7), floor = r.floor ?? 0, fy = r.pad ?? floor, wallTop = r.top - (r.roof ? 0 : 0.3), wallH = wallTop - floor;
   if (wallH < 2.2) return;
+  const cd = r.real ? condOf(r) : 0, trim = weathered(TRIM, cd), sill = weathered(SILL, cd), stoop = weathered(STOOP, cd);
   const box = (b, lx, lz, hw, hd, y0, h, c) => pushBox(b, { ang: r.ang || 0, ca, sa, cx: ox + lx * ca - lz * sa, cz: oz + lx * sa + lz * ca, hw, hd, y0, h }, c, 0);
   // Outside wall runs: each piece's sides, minus where another piece carries on past them.
-  const runs = [];
-  rects.forEach(([x0, z0, x1, z1], i) => {
-    for (const sd of [{ nx: 0, nz: -1, at: z0, a: x0, b: x1 }, { nx: 0, nz: 1, at: z1, a: x0, b: x1 }, { nx: -1, nz: 0, at: x0, a: z0, b: z1 }, { nx: 1, nz: 0, at: x1, a: z0, b: z1 }]) {
-      let parts = [[sd.a, sd.b]];
-      const out = sd.at + (sd.nx || sd.nz) * 0.05;
-      rects.forEach(([qx0, qz0, qx1, qz1], j) => {
-        if (j === i) return;
-        const crosses = sd.nz ? qz0 < out && qz1 > out : qx0 < out && qx1 > out;
-        if (!crosses) return;
-        const c0 = sd.nz ? qx0 : qz0, c1 = sd.nz ? qx1 : qz1;
-        parts = parts.flatMap(([a, b]) => (c1 <= a || c0 >= b ? [[a, b]] : [[a, Math.max(a, c0)], [Math.min(b, c1), b]].filter(([p, q]) => q - p > 0.3)));
-      });
-      for (const [a, b] of parts) runs.push({ ...sd, a, b, len: b - a });
-    }
-  });
+  const runs = wallRuns(rects);
   // A box `w` wide along a run, `d` deep out from it, centred `u` along it and `out` in front.
   const onRun = (b, run, u, out, y0, h, w, d, c) => {
     const lx = run.nz ? u : run.at + run.nx * out, lz = run.nz ? run.at + run.nz * out : u;
     box(b, lx, lz, run.nz ? w / 2 : d / 2, run.nz ? d / 2 : w / 2, y0, h, c);
   };
   const local = (x, z) => { const dx = x - ox, dz = z - oz; return [dx * ca + dz * sa, -dx * sa + dz * ca]; };
-  const doors = (r.doors || []).map((d) => local(d.x, d.z)), doorTops = (r.doors || []).map((d) => d.top ?? floor + 2.42);
-  const shutters = seed % 3 !== 0 ? SHUTTERS[(seed >> 3) % SHUTTERS.length] : null, doorC = DOORS[(seed >> 6) % DOORS.length];
-  const storeys = Math.max(1, Math.round(wallH / 3.2));
+  const doors = (r.doors || []).map((d) => local(d.x, d.z)), doorTops = (r.doors || []).map((d) => d.top ?? fy + 2.42);
+  const shutters = seed % 3 !== 0 ? weathered(SHUTTERS[(seed >>> 3) % SHUTTERS.length], cd) : null;
   for (const run of runs) {
-    // Foundation: block skirting under the wall, down into the ground a little.
-    onRun(buf, run, (run.a + run.b) / 2, 0.06, floor - 0.7, 0.85, run.len + 0.12, 0.12, FOUND);
-    // Corner boards at the ends.
-    for (const u of [run.a + 0.06, run.b - 0.06]) onRun(buf, run, u, 0.05, floor + 0.1, wallH - 0.1, 0.16, 0.06, TRIM);
-    // A frieze board under the eaves.
-    onRun(buf, run, (run.a + run.b) / 2, 0.05, wallTop - 0.28, 0.22, run.len, 0.05, TRIM);
-    // The doors on this run: their trim and a stoop.
+    // The doors on this run.
     const here = doors.map((q, i) => [q, doorTops[i]]).filter(([[lx, lz]]) => (run.nz ? Math.abs(lz - run.at) < 0.5 && lx > run.a && lx < run.b : Math.abs(lx - run.at) < 0.5 && lz > run.a && lz < run.b));
     const onThis = here.map(([[lx, lz]]) => (run.nz ? lx : lz));
-    // The frame goes round the real opening (its top follows the ground at the door, as the wall does).
+    // Foundation: a course or two of block under the wall, from below the ground to a foot above it, open at each doorway.
+    let spans = [[run.a - 0.06, run.b + 0.06]];
+    for (const u of onThis) spans = spans.flatMap(([a, b]) => (u + 0.8 <= a || u - 0.8 >= b ? [[a, b]] : [[a, u - 0.8], [u + 0.8, b]].filter(([p, q]) => q - p > 0.1)));
+    for (const [a, b] of spans) onRun(buf, run, (a + b) / 2, 0.06, floor - 0.7, fy + 0.26 - (floor - 0.7), b - a, 0.12, FOUND);
+    // Corner boards at the ends.
+    for (const u of [run.a + 0.06, run.b - 0.06]) onRun(buf, run, u, 0.05, floor + 0.1, wallH - 0.1, 0.16, 0.06, trim);
+    // A frieze board under the eaves.
+    onRun(buf, run, (run.a + run.b) / 2, 0.05, wallTop - 0.28, 0.22, run.len, 0.05, trim);
+    // The frame goes round the real opening (its top follows the ground at the door, as the wall does);
+    // in front of it a concrete stoop, a boot's sole above the grass.
     here.forEach(([, top], i) => {
       const u = onThis[i];
-      for (const s of [-1, 1]) onRun(buf, run, u + s * 0.86, 0.06, floor, top - floor + 0.08, 0.14, 0.08, TRIM);
-      onRun(buf, run, u, 0.06, top, 0.16, 1.86, 0.08, TRIM);
-      onRun(buf, run, u, 0.75, floor - 0.6, 0.6, 2.1, 1.5, STOOP);
+      for (const s of [-1, 1]) onRun(buf, run, u + s * 0.86, 0.06, floor, top - floor + 0.08, 0.14, 0.08, trim);
+      onRun(buf, run, u, 0.06, top, 0.16, 1.86, 0.08, trim);
+      onRun(buf, run, u, 0.78, fy - 0.9, 0.93, 2.1, 1.5, stoop);
     });
-    // Windows every ~3.2 m, kept clear of the doors and the corners.
-    const n = Math.floor((run.len - 1.4) / 3.2);
-    for (let k = 0; k < n; k++) {
-      const u = run.a + (run.len - (n - 1) * 3.2) / 2 + k * 3.2;
-      if (onThis.some((du) => Math.abs(du - u) < 1.9)) continue;
-      for (let f = 0; f < storeys; f++) {
-        const y = floor + 0.95 + f * 3.2;
-        if (y + 1.3 > wallTop - 0.3) break;
-        onRun(buf, run, u, 0.03, y - 0.1, 1.5, 1.24, 0.06, TRIM);          // frame
-        onRun(glass, run, u, 0.07, y, 1.3, 1.0, 0.03, PANE);               // glass
-        onRun(buf, run, u, 0.07, y + 0.62, 0.06, 1.0, 0.035, TRIM);          // the sash bar
-        onRun(buf, run, u, 0.1, y - 0.16, 0.08, 1.4, 0.16, SILL);          // sill
-        if (shutters) for (const s of [-1, 1]) onRun(buf, run, u + s * 0.86, 0.06, y - 0.05, 1.4, 0.42, 0.05, shutters);
-      }
+  }
+  // Windows along every wall, clear of the doors and the corners (interior.js windowsOf: the same ones
+  // the rooms show from inside). A boarded one is a sheet of plywood on two battens, its frame and sill
+  // left round it; a derelict house has lost a shutter here and there.
+  for (const { run, u, y, k, board } of windowsOf(r, frameOf(r), runs)) {
+    const h = WIN.h;
+    onRun(buf, run, u, 0.03, y - 0.1, h + 0.2, WIN.w + 0.24, 0.06, trim);       // frame
+    if (board) {
+      const ply = boardsOf(k);
+      onRun(buf, run, u, 0.075, y - 0.04, h + 0.08, WIN.w + 0.1, 0.03, ply);
+      for (const yy of [y + h * 0.2, y + h * 0.72]) onRun(buf, run, u, 0.098, yy, 0.09, WIN.w + 0.2, 0.016, ply.map((v) => v * 0.8));
+    } else {
+      // (after dark a lamp is on behind some of them, where somebody still lives: half a kept house's windows, a few of a worn one's)
+      const on = r.real && cd < 2 && (k >>> 9) % 100 < (cd ? 22 : 50);
+      onRun(on ? litGlass : glass, run, u, 0.07, y, h, WIN.w, 0.03, PANE);       // glass
+      onRun(buf, run, u, 0.07, y + h / 2 - 0.03, 0.06, WIN.w, 0.035, trim);      // the sash bar
+    }
+    onRun(buf, run, u, 0.1, y - 0.16, 0.08, WIN.w + 0.4, 0.16, sill);            // sill
+    if (shutters) for (const s of [-1, 1]) {
+      if (cd === 2 ? (k >>> (s + 3)) % 3 === 0 : cd === 1 && (k >>> (s + 3)) % 9 === 0) continue;   // (fallen off)
+      onRun(buf, run, u + s * (WIN.w / 2 + 0.36), 0.06, y - 0.05, h + 0.1, 0.42, 0.05, shutters);
     }
   }
-  // The front door (the first one): a porch roof on two posts, and the door itself shut in its frame.
+  // The front door (the first one): a porch roof on two posts.
   const front = (r.doors || [])[0];
   if (front) {
     const [lx, lz] = local(front.x, front.z), run = runs.find((q) => (q.nz ? Math.abs(lz - q.at) < 0.5 : Math.abs(lx - q.at) < 0.5));
     if (run) {
-      const u = run.nz ? lx : lz, pw = Math.min(run.len - 0.4, 4.2), py = Math.max(floor + 2.75, (front.top ?? 0) + 0.35);
+      const u = run.nz ? lx : lz, pw = Math.min(run.len - 0.4, 4.2), py = Math.max(fy + 2.15, (front.top ?? 0) + 0.35);
       onRun(buf, run, u, 1.25, py, 0.14, pw, 2.5, roofColor);                 // the porch roof
-      onRun(buf, run, u, 2.46, py - 0.12, 0.14, pw, 0.08, TRIM);              // its fascia
-      for (const s of [-1, 1]) onRun(buf, run, u + s * (pw / 2 - 0.15), 2.35, floor - 0.1, py - floor + 0.1, 0.16, 0.16, TRIM);   // posts
+      onRun(buf, run, u, 2.46, py - 0.12, 0.14, pw, 0.08, trim);              // its fascia
+      for (const s of [-1, 1]) onRun(buf, run, u + s * (pw / 2 - 0.15), 2.35, fy - 0.7, py - fy + 0.7, 0.16, 0.16, trim);   // posts
     }
-  }
-  // An air conditioner against a side wall.
-  const side = runs.filter((q) => q.len > 3)[(seed >> 9) % Math.max(1, runs.length)];
-  if (side) {
-    const u = side.a + side.len * 0.3;
-    onRun(buf, side, u, 0.55, floor - 0.6, 0.95, 0.9, 0.85, [0.72, 0.73, 0.72]);
   }
 }
 export function roofPiece(buf, minX, minZ, maxX, maxZ, top, color, wall, ca, sa, cx, cz, low = false) {
@@ -490,18 +478,18 @@ export function roofPiece(buf, minX, minZ, maxX, maxZ, top, color, wall, ca, sa,
     face([[x0, y, z1], [x1, y, z1], [xm, y + rh, z1]], [0, 0, 1], wall);
   }
 }
-export const newBuf = (uv) => ({ pos: [], nor: [], col: [], idx: [], ...(uv ? { uv: [] } : {}) });
 
 /** Colour, and which wall texture, for a box. `ownHouse`: the id of your own house (its walls show apart). */
 export function paint(b, ownHouse = null) {
   const id = b.look ?? b.bldg ?? b.id;
   switch (b.type) {
     // Real buildings dress by type: brick storefronts and halls, lap-sided houses, metal barns and warehouses.
-    case 'building': { if (b.real) { const k = hash(id) % 6; return k < 3 ? [pick(BRICK_COLORS, id), 'brick'] : k < 5 ? [pick(STUCCO_COLORS, id), 'stucco'] : [pick(BLOCK_COLORS, id), 'block']; } const c = COLORS.building, v = hash(id) / 4294967296; return [[c[0] + (v - 0.5) * 0.15, c[1] + (v - 0.5) * 0.12, c[2] + (v - 0.5) * 0.1], 'office']; }
-    case 'civic': return [pick(CIVIC_COLORS, id), b.real ? (hash(id) % 3 ? 'brick' : 'stucco') : 'office'];
-    case 'home': return b.real && hash(id) % 4 === 1 ? [pick(BRICK_COLORS, id), 'brick'] : [pick(HOME_COLORS, id), 'siding'];   // a brick ranch house now and then
-    case 'barn': return [b.real ? pick(BARN_COLORS, id) : COLORS.barn, b.real ? (hash(id) % 5 < 2 ? 'planks' : 'metal') : 'planks'];   // old wooden barns and metal ones
-    case 'warehouse': return [b.real ? pick(WAREHOUSE_COLORS, id) : COLORS.warehouse, b.real ? 'metal' : null];
+    // (and each as the weather has left it: `weathered`, by the state the place is in)
+    case 'building': { if (b.real) { const k = hash(id) % 6, cd = condOf(b); return k < 3 ? [weathered(pick(BRICK_COLORS, id), cd), 'brick'] : k < 5 ? [weathered(pick(STUCCO_COLORS, id), cd), 'stucco'] : [weathered(pick(BLOCK_COLORS, id), cd), 'block']; } const c = COLORS.building, v = hash(id) / 4294967296; return [[c[0] + (v - 0.5) * 0.15, c[1] + (v - 0.5) * 0.12, c[2] + (v - 0.5) * 0.1], 'office']; }
+    case 'civic': return [b.real ? weathered(pick(CIVIC_COLORS, id), condOf(b)) : pick(CIVIC_COLORS, id), b.real ? (hash(id) % 3 ? 'brick' : 'stucco') : 'office'];
+    case 'home': { const cd = b.real ? condOf(b) : 0; return b.real && hash(id) % 4 === 1 ? [weathered(pick(BRICK_COLORS, id), cd), 'brick'] : [weathered(pick(HOME_COLORS, id), cd), 'siding']; }   // a brick ranch house now and then
+    case 'barn': return [b.real ? weathered(pick(BARN_COLORS, id), condOf(b)) : COLORS.barn, b.real ? (hash(id) % 5 < 2 ? 'planks' : 'metal') : 'planks'];   // old wooden barns and metal ones
+    case 'warehouse': return [b.real ? weathered(pick(WAREHOUSE_COLORS, id), condOf(b)) : COLORS.warehouse, b.real ? 'metal' : null];
     case 'car': return [CAR_COLORS[b.id % CAR_COLORS.length], null];
     case 'vehiclebody': return [VEHICLE_COLORS[b.vtype] || COLORS.cover, null];
     case 'housewall': return [b.houseId === ownHouse ? COLORS.ownwall : COLORS.housewall, null];
@@ -510,11 +498,37 @@ export function paint(b, ownHouse = null) {
     default: return [COLORS[b.type] || COLORS.cover, null];
   }
 }
-export const wallColor = (r) => paint({ type: r.type, bldg: r.bldg, look: r.look, real: r.real, id: r.bldg })[0];
+export const wallColor = (r) => paint({ type: r.type, bldg: r.bldg, look: r.look, real: r.real, id: r.bldg, nm: r.name || r.nm ? 1 : 0 })[0];
+/**
+ * A building's roof colour: shingles on houses and halls, sheet metal on barns and warehouses, as the
+ * weather has left them (a derelict metal roof is rusting; shingles nobody has cleaned are going green).
+ */
+const RUST_ROOF = [0.44, 0.27, 0.19], MOSS_ROOF = [0.3, 0.32, 0.26];
+export function roofColor(r) {
+  const metal = r.type === 'barn' || r.type === 'warehouse', c = pick(metal ? METAL_ROOFS : ROOF_COLORS, r.look ?? r.bldg), cd = r.real ? condOf(r) : 0;
+  if (!cd) return c;
+  if (cd === 1) return c.map((v) => v * 0.94);
+  const to = metal ? RUST_ROOF : MOSS_ROOF, k = metal ? 0.4 : 0.28;
+  return c.map((v, i) => v * 0.9 * (1 - k) + to[i] * k);
+}
 
 /** The buffers of one chunk's buildings, in the order the page pairs them with materials. */
-export const CHUNK_BUFS = ['office', 'siding', 'brick', 'stucco', 'block', 'metal', 'planks', 'plain', 'roof', 'shingles', 'panes', 'furn'];
-const UV_BUFS = new Set(['office', 'siding', 'brick', 'stucco', 'block', 'metal', 'planks']);
+export const CHUNK_BUFS = ['office', 'siding', 'brick', 'stucco', 'block', 'metal', 'planks', 'plain', 'roof', 'shingles', 'panes', 'furn',
+  // Rooms (client/interior.js): painted boards (floors, panelling, pine ceilings), ceiling tile, floor tile, concrete,
+  // pictures and signs, lamps (lit whatever the hour), and window glass seen from indoors (the day outside).
+  'boards', 'ceiltile', 'vct', 'concrete', 'art', 'glow', 'skyglass',
+  // (`liner`: the pale ribbed sheet a steel building is lined with)
+  'liner',
+  // (`litpanes`: window glass with a lamp on behind it after dark)
+  'litpanes',
+  // Outside (client/exterior.js): what stands in a yard, what hangs on a wall, signs and notices (the
+  // same sheet of pictures), lamps (lit by night) and grime (it darkens the wall behind it).
+  'yard', 'decor', 'signs', 'lamps', 'grime'];
+const UV_BUFS = new Set(['office', 'siding', 'brick', 'stucco', 'block', 'metal', 'planks', 'boards', 'ceiltile', 'vct', 'concrete', 'art', 'liner', 'signs']);
+/** The buffers that are only ever seen from in or near a building: the page draws them close by and not further off. */
+export const INSIDE_BUFS = new Set(['furn', 'art', 'glow', 'skyglass']);
+/** And those seen from a little further: what hangs on the outside of a building. (What stands in its yard is drawn as far as its walls are: it is cover, and somebody may be behind it.) */
+export const OUTSIDE_BUFS = new Set(['decor', 'signs', 'lamps', 'grime']);
 /** Does a map box get drawn into the chunk's building buffers? (Trees, rocks, tanks, vehicles and the rest are drawn apart.) */
 export function isChunkBox(b) {
   if (b.type === 'terminal' || b.type === 'rail' || b.type === 'tree' || b.type === 'pine' || b.type === 'canopy' || b.type === 'tank' || b.type === 'car' || b.type === 'vehiclebody' || b.type === 'scrub') return false;
@@ -545,29 +559,40 @@ export const SHACK_RISE = 1.3, SHACK_EAVE = 0.5;   // (as roofPiece makes it for
 export function pushHomeRoof(buf, h) {
   roofPiece(buf, h.minX, h.minZ, h.maxX, h.maxZ, h.top, pick(TIN_ROOFS, h.id), COLORS.plankwall, 1, 0, 0, 0, true);
 }
+const FOOT = 0.84;   // an outside wall darkens to this at its foot (splashed dirt, and the shade down there)
 export function buildChunkBuffers({ boxes, bldgs, homes = [], ownHouse = null }) {
   const B = Object.fromEntries(CHUNK_BUFS.map((k) => [k, newBuf(UV_BUFS.has(k))]));
+  const styles = new Map(), styleFor = (b) => { const k = b.look ?? b.bldg; if (!styles.has(k)) styles.set(k, styleOf(b)); return styles.get(k); };
   for (const b of boxes) {
     if (b.type === 'ladder') { pushLadder(B.plain, b); continue; }
     if (b.type === 'furn') { pushFurniture(B.furn, b); continue; }
+    if (b.type === 'yard') { pushYard(B, b); continue; }
     if (b.ramp && b.type === 'jetty') { pushSteps(B.planks, B.plain, b, COLORS.jetty); continue; }
     const [c, tex] = paint(b, ownHouse);
-    pushBox(tex && B[tex] && UV_BUFS.has(tex) ? B[tex] : B.plain, b, c, tex ? 4 : 0, false, b.type === 'jetty' ? 2.5 : 0, b.lid ? [B.plain, CEILINGS[b.type] || CEILING] : null);
+    // A real building's pieces: the side of a wall that looks into a room is the room's wall, the
+    // underside of the box over it the room's ceiling, each finished as that building is (interior.js).
+    const st = b.fy !== undefined && (b.inF || b.lid) ? styleFor(b) : null;
+    let o = b.shell && !b.lid ? { foot: FOOT } : null;
+    if (st && b.inF) { const fin = wallFinish(B, st, b.fy); o = { foot: FOOT, faces: [b.inF & 1 ? fin : null, b.inF & 2 ? fin : null, b.inF & 4 ? fin : null, b.inF & 8 ? fin : null] }; }
+    pushBox(tex && B[tex] && UV_BUFS.has(tex) ? B[tex] : B.plain, b, c, tex ? 4 : 0, false, b.type === 'jetty' ? 2.5 : 0, b.lid ? (st ? ceilingFinish(B, st) : [B.plain, CEILINGS[b.type] || CEILING]) : null, o);
   }
-  for (const h of homes) pushHomeRoof(B.roof, h);
+  for (const h of homes) { pushHomeRoof(B.roof, h); pushShackRoofFrame(B, h, SHACK_RISE, SHACK_EAVE); }
   for (const r of bldgs) {
-    if (r.roof) pushRoof(r.type === 'barn' ? B.roof : B.shingles, r, pick(r.type === 'barn' ? METAL_ROOFS : ROOF_COLORS, r.look ?? r.bldg), wallColor(r));
-    if (r.type === 'home') pushHouseDetail(B.plain, B.panes, r, pick(ROOF_COLORS, r.look ?? r.bldg).map((v) => v * 0.8));
-    else if (r.type === 'warehouse') pushRoof(B.roof, r, pick(METAL_ROOFS, r.look ?? r.bldg), wallColor(r), true);
-    else if (r.type === 'building' || r.type === 'civic') pushFlatRoof(B.plain, r, wallColor(r));
-    if (r.front) pushStorefront(B.plain, r, r.front);
+    const wall = wallColor(r), roof = roofColor(r);
+    if (r.roof) pushRoof(r.type === 'barn' ? B.roof : B.shingles, r, roof, wall);
+    if (r.type === 'home') pushHouseDetail(B.plain, B.panes, r, roof.map((v) => v * 0.8), B.litpanes);
+    else if (r.type === 'warehouse') pushRoof(B.roof, r, roof, wall, true);
+    else if (r.type === 'building' || r.type === 'civic') pushFlatRoof(B.plain, r, wall);
+    if (r.front) pushStorefront(B.plain, B.panes, r, r.front, B.litpanes);
+    pushOutside(B, r, { color: wall });
     // A floor on the building's level pad (real buildings; the others stand on town paving).
     if (r.pad !== undefined && r.rects) {
-      const ca = Math.cos(r.ang), sa = Math.sin(r.ang);
+      const ca = Math.cos(r.ang), sa = Math.sin(r.ang), top = floorFinish(B, styleOf(r));
       for (const [x0, z0, x1, z1] of r.rects) {
         const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
-        pushBox(B.plain, { ang: r.ang, ca, sa, cx: r.cx + mx * ca - mz * sa, cz: r.cz + mx * sa + mz * ca, hw: (x1 - x0) / 2 - 0.2, hd: (z1 - z0) / 2 - 0.2, y0: r.pad - 0.3, h: 0.34 }, FLOOR_COLORS[r.type] || FLOOR_DEFAULT, 0);
+        pushBox(B.plain, { ang: r.ang, ca, sa, cx: r.cx + mx * ca - mz * sa, cz: r.cz + mx * sa + mz * ca, hw: (x1 - x0) / 2 - 0.2, hd: (z1 - z0) / 2 - 0.2, y0: r.pad - 0.3, h: 0.34 }, FLOOR_COLORS[r.type] || FLOOR_DEFAULT, 0, false, 0, null, { faces: [null, null, null, null, top] });
       }
+      pushRooms(B, r);
     } else if (r.pad !== undefined) pushBox(B.plain, { minX: r.minX + 0.2, minZ: r.minZ + 0.2, maxX: r.maxX - 0.2, maxZ: r.maxZ - 0.2, y0: r.pad - 0.3, h: 0.34 }, FLOOR_COLORS[r.type] || FLOOR_DEFAULT, 0);
   }
   const out = {};

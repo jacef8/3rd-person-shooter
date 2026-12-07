@@ -32,6 +32,8 @@ export const LOOK = {
   env: 0.2,                                // the sky's reflection on things (glass, water, metal)
   exposure: 0.9, exposureNight: 1.3,       // how bright the picture is developed (eyes adjust at night)
   indoors: 0.3,                            // and how much brighter again under a roof (client/main.js)
+  roomLamp: -0.25, roomLampDay: 0.5,       // a room with its lamps on: how much more (or less) of the room's fill it gets by night, and by day
+  roomLampTint: 0.55,                      // and how far its light is the lamps' warm colour by day (by night, all of it)
   room: 0.7, roomFill: 3,                  // a room's own light: how far from the sky's blue toward white, and how many times the sky fill's strength
   haze: 1 / 5200,                          // how fast the distance fades into the sky, per metre, on a clear day
   hazeDay: 0xb4cde6,                       // the haze's colour by day
@@ -106,7 +108,7 @@ export function createEnvironment(o) {
   let fall = 0, flash = 0, nextBolt = performance.now() + 8000, thunderAt = 0, thunderPos = null;
   const dir = new THREE.Vector3(), moonDir = new THREE.Vector3(), horizon = new THREE.Color(), tmp = new THREE.Color(), hazeCol = new THREE.Color();
   const mix = (k, i) => { const a = WEATHERS[k.prev][i], b = WEATHERS[k.weather][i]; return a + (b - a) * k.blend; };
-  const state = { clock: worldClock(), night: 0, sunDir: dir, clouds: 0, fog: 0 };
+  const state = { clock: worldClock(), night: 0, sunDir: dir, clouds: 0, fog: 0, horizon };   // (horizon: the sky's colour down at the skyline, as it is now)
 
   return {
     state,

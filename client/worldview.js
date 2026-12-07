@@ -13,10 +13,11 @@ import { makeTreeKit, treePick, foliageLight, CELLS } from '/trees3d.js';
 import { COVER } from '/shared/terrain.js';
 import { buildWreck, buildHomeVehicle } from '/ridemodels.js';
 import {
-  CHUNK, TREE_FULL, SKY_TOP, SKY_HORIZON, COLORS, ROOF_COLORS, METAL_ROOFS, VEHICLE_COLORS, GROUND, hash, pick,
-  pushBox, pushRoof, pushFlatRoof, newBuf, paint as paintBox, wallColor, CHUNK_BUFS, isChunkBox, buildChunkBuffers, albedoOf,
-  pushHomeRoof, SHACK_RISE, SHACK_EAVE,
+  CHUNK, TREE_FULL, SKY_TOP, SKY_HORIZON, COLORS, VEHICLE_COLORS, GROUND, hash, pick,
+  pushBox, pushRoof, pushFlatRoof, newBuf, paint as paintBox, wallColor, roofColor, CHUNK_BUFS, isChunkBox, buildChunkBuffers, albedoOf,
+  pushHomeRoof, SHACK_RISE, SHACK_EAVE, INSIDE_BUFS, OUTSIDE_BUFS,
 } from '/chunkgeo.js';
+import { ceilingTileTexture, floorTileTexture, concreteTexture, artSheet } from '/roomtex.js';
 export { SKY_TOP, SKY_HORIZON, pushBox, pushLadder, pushRoof, pushFlatRoof, pushStorefront, pushHouseDetail, pushFurniture } from '/chunkgeo.js';
 
 /** An office-style wall: a wide dark window per 4 m of wall. */
@@ -150,16 +151,17 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
   // Painted walls (Poly Haven photo scans, CC0): the photo gives the surface (the laps of the siding,
   // the trowel marks in stucco, the courses of block), the building its colour. `avg` is the photo's
   // own mean brightness (linear), so a white house stays white and a green one green.
-  const paintWall = (name, rep, avg, extra = {}) => {
-    const m = new THREE.MeshStandardMaterial({ map: wallTex(name, rep), normalMap: wallNor(name, rep), vertexColors: true, roughness: 0.9, ...extra });
+  const paintOf = (name, map, normalMap, avg, extra = {}, grain = 0.7) => {
+    const m = new THREE.MeshStandardMaterial({ map, normalMap, vertexColors: true, roughness: 0.9, ...extra });
     m.onBeforeCompile = (sh) => {
       sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', `#if defined( USE_COLOR )
-  { float l = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11)) / ${avg.toFixed(4)}; diffuseColor.rgb = vColor.rgb * 0.9 * clamp(mix(1.0, l, 0.7), 0.4, 1.3); }   // (capped: white walls in full sun mustn't blow out)
+  { float l = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11)) / ${avg.toFixed(4)}; diffuseColor.rgb = vColor.rgb * 0.9 * clamp(mix(1.0, l, ${grain.toFixed(2)}), 0.4, 1.3); }   // (capped: white walls in full sun mustn't blow out)
 #endif`);
     };
     m.customProgramCacheKey = () => `paintWall:${name}`;
     return m;
   };
+  const paintWall = (name, rep, avg, extra = {}) => paintOf(name, wallTex(name, rep), wallNor(name, rep), avg, extra);
   const sidingMat = paintWall('siding', 2.2, 0.0538);
   const stuccoMat = paintWall('stucco', 1.5, 0.4194, { roughness: 0.95 });
   const blockMat = paintWall('block', 2.0, 0.0517, { roughness: 0.95 });
@@ -187,6 +189,31 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
   };
   const roofMat = roofOf('metal', 1.8, 0.18, { roughness: 0.6, metalness: 0.25 }, '0.8, 0.81, 0.82');   // (bare sheet; lighter than it reads, as a quarter of it is taken as metal)
   const shingleMat = roofOf('shingles', 3.2, 0.1062, { roughness: 0.92, metalness: 0 }, '0.8, 0.79, 0.75');
+  // Rooms (client/interior.js). Floor boards, panelling and pine ceilings are the plank photo, painted
+  // (the same picture the plank walls use, so nothing more to load). A hung ceiling, floor tile and a
+  // slab are drawn (client/roomtex.js), as is the one sheet of pictures and signs for the walls. Lamps
+  // glow whatever the hour; window glass seen from indoors shows the day (or the night) outside.
+  const roomAniso = mobile ? 2 : 8;
+  const boardMat = paintOf('boards', plankMat.map, plankMat.normalMap, 0.0638, { roughness: 0.78 }, 0.42);   // (planed boards: less of the weathered photo's contrast)
+  const ceilTileMat = new THREE.MeshStandardMaterial({ map: ceilingTileTexture(roomAniso), vertexColors: true, roughness: 0.96 });
+  const vctMat = new THREE.MeshStandardMaterial({ map: floorTileTexture(roomAniso), vertexColors: true, roughness: 0.6 });
+  const concreteMat = new THREE.MeshStandardMaterial({ map: concreteTexture(roomAniso), vertexColors: true, roughness: 0.9 });
+  const artMat = new THREE.MeshStandardMaterial({ map: artSheet(mobile ? 128 : 256, roomAniso), vertexColors: true, roughness: 0.8, alphaTest: 0.5 });
+  const glowMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+  const skyGlassMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+  const INSIDE_NEAR = mobile ? 40 : 64;   // room detail (furniture, pictures, lamps) is drawn in chunks this near, in metres
+  // Window glass with a lamp on behind it: the same dark glass by day, lit from within after dark.
+  const litPaneMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.06, metalness: 0, envMapIntensity: 1.2, emissive: new THREE.Color(1, 0.74, 0.42), emissiveIntensity: 0 });
+  // The inside of a steel building is its liner sheet: the same ribbed photo for its relief, painted
+  // pale, and no metal to it (bare metal shows the sky, and a room has none to show: it went near black).
+  const linerMat = paintOf('liner', metalMat.map, metalMat.normalMap, 0.18, { roughness: 0.78 }, 0.55);
+  // Round the outside of a building (client/exterior.js). Its lamps are dull glass by day and lit by
+  // night; grime is laid over the wall and darkens whatever is under it (white: no change), so the one
+  // stain works on brick, siding and sheet metal alike.
+  const lampMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+  const grimeMat = new THREE.MeshBasicMaterial({ vertexColors: true, blending: THREE.MultiplyBlending, premultipliedAlpha: true, transparent: true, depthWrite: false, toneMapped: false, fog: false,
+    side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  const OUTSIDE_NEAR = mobile ? 50 : 110;   // what hangs on the outside of a building is drawn in chunks this near
   const trunkGeo = new THREE.CylinderGeometry(0.22, 0.34, 1, 9);
   trunkGeo.translate(0, 0.5, 0);
   // Crowns: a broadleaf is a few overlapping rounded clumps; a pine is three stacked tiers. Unit-sized,
@@ -1022,12 +1049,38 @@ vBlade = position.y;
    * boxes, its building records (with the point of road a shop front faces), and which house is yours.
    * Also the things drawn apart from the buildings (trees, rocks, tanks, vehicles), kept on this side.
    */
+  /** A building's furniture as [x0, z0, x1, z1, h, kind] in the building's own frame (what its rooms are fitted out round). */
+  function furnitureOf(r) {
+    const ca = Math.cos(r.ang), sa = Math.sin(r.ang), out = [];
+    for (const q of map.grid.rect(r.minX, r.minZ, r.maxX, r.maxZ, [], true)) {
+      if (q.type !== 'furn' || q.bldg !== r.bldg) continue;
+      const wx = q.cx ?? (q.minX + q.maxX) / 2, wz = q.cz ?? (q.minZ + q.maxZ) / 2, hw = q.hw ?? (q.maxX - q.minX) / 2, hd = q.hd ?? (q.maxZ - q.minZ) / 2;
+      const dx = wx - r.cx, dz = wz - r.cz, lx = dx * ca + dz * sa, lz = -dx * sa + dz * ca;
+      out.push([+(lx - hw).toFixed(2), +(lz - hd).toFixed(2), +(lx + hw).toFixed(2), +(lz + hd).toFixed(2), q.h, q.furn]);
+    }
+    return out;
+  }
+  /**
+   * What stands against a building's walls outside (the things in its yard, and its ladder) as
+   * [x0, z0, x1, z1, top, kind] in the building's own frame: nothing is hung on a wall where one is.
+   */
+  function yardOf(r) {
+    const ca = Math.cos(r.ang), sa = Math.sin(r.ang), out = [];
+    for (const q of map.grid.rect(r.minX - 2.5, r.minZ - 2.5, r.maxX + 2.5, r.maxZ + 2.5, [], true)) {
+      if ((q.type !== 'yard' && q.type !== 'ladder') || q.bldg !== r.bldg) continue;
+      const wx = q.cx ?? (q.minX + q.maxX) / 2, wz = q.cz ?? (q.minZ + q.maxZ) / 2, hw = q.hw ?? (q.maxX - q.minX) / 2, hd = q.hd ?? (q.maxZ - q.minZ) / 2;
+      const dx = wx - r.cx, dz = wz - r.cz, lx = dx * ca + dz * sa, lz = -dx * sa + dz * ca;
+      out.push([+(lx - hw).toFixed(2), +(lz - hd).toFixed(2), +(lx + hw).toFixed(2), +(lz + hd).toFixed(2), +((q.y0 || 0) + q.h).toFixed(2), q.type === 'ladder' ? 'ladder' : q.furn]);
+    }
+    return out;
+  }
   function chunkJob(cx, cz) {
     const x0 = cx * CHUNK, z0 = cz * CHUNK;
     const list = map.grid.rect(x0, z0, x0 + CHUNK, z0 + CHUNK).filter((b) => ownChunk(b, x0, z0));
     const boxes = [], apart = [];
     for (const b of list) (isChunkBox(b) ? boxes : apart).push(b);
-    const bldgs = (buildingsIn.get(key(cx, cz)) || []).map((r) => {
+    const bldgs = (buildingsIn.get(key(cx, cz)) || []).map((r0) => {
+      const r = r0.rects && r0.pad !== undefined ? { ...r0, furn: furnitureOf(r0), yard: yardOf(r0) } : r0;
       if (!((r.type === 'building' || r.type === 'civic') && r.top - (r.floor ?? 0) > 2.8)) return r;
       const cxr = (r.minX + r.maxX) / 2, czr = (r.minZ + r.maxZ) / 2;
       let front = null, nd = 60;
@@ -1088,14 +1141,21 @@ vBlade = position.y;
     group.add(ground.mesh);
     if (roads) group.add(roads);
     if (ground.wet) { const w = new THREE.Mesh(waterGeo, waterMat); w.position.set(x0 + CHUNK / 2, 0, z0 + CHUNK / 2); group.add(w); }
-    const MATS = { office: texturedMat, siding: sidingMat, brick: brickMat, stucco: stuccoMat, block: blockMat, metal: metalMat, planks: plankMat, plain: plainMat, roof: roofMat, shingles: shingleMat, panes: paneMat, furn: plainMat };
+    const MATS = { office: texturedMat, siding: sidingMat, brick: brickMat, stucco: stuccoMat, block: blockMat, metal: metalMat, planks: plankMat, plain: plainMat, roof: roofMat, shingles: shingleMat, panes: paneMat, furn: plainMat,
+      boards: boardMat, ceiltile: ceilTileMat, vct: vctMat, concrete: concreteMat, art: artMat, glow: glowMat, skyglass: skyGlassMat,
+      liner: linerMat, litpanes: litPaneMat, yard: plainMat, decor: plainMat, signs: artMat, lamps: lampMat, grime: grimeMat };
+    const inside = [], outside = [];
     for (const k of CHUNK_BUFS) {
       if (!bufs[k]) continue;
-      const m = new THREE.Mesh(toGeometry(bufs[k]), MATS[k]);
-      m.castShadow = k !== 'furn';   // (furniture is indoors, under a roof: its shadows would never be seen)
-      m.receiveShadow = k !== 'roof';
+      const m = new THREE.Mesh(toGeometry(bufs[k]), MATS[k]), indoors = INSIDE_BUFS.has(k), outdoors = OUTSIDE_BUFS.has(k);
+      m.castShadow = !indoors && !outdoors;   // (what's in a room is under a roof: its shadows would never be seen; nor would a door mat's)
+      m.receiveShadow = k !== 'roof' && k !== 'glow' && k !== 'skyglass' && k !== 'lamps' && k !== 'grime';
+      if (indoors) { m.visible = false; inside.push(m); }   // shown when the chunk is close (update)
+      if (outdoors) { m.visible = false; outside.push(m); }   // and these from a little further
+      if (k === 'grime') m.renderOrder = 1;                   // (over the walls, once they are drawn)
       group.add(m);
     }
+    group.userData.inside = inside; group.userData.outside = outside;
     // The trees: real 3D ones, batched by which build each uses. Every build has a full version (shown
     // when the chunk is near) and a light one (further off); the stump mesh only shows once one is cut.
     const treeLod = [];
@@ -1201,7 +1261,7 @@ vBlade = position.y;
     }
     return list;
   }
-  const FAR_SKIP = new Set(['terminal', 'rail', 'border', 'cover', 'rock', 'car', 'crate', 'scrub', 'cactus', 'boulder', 'jetty', 'canopy', 'caveroof', 'ladder']);
+  const FAR_SKIP = new Set(['terminal', 'rail', 'border', 'cover', 'rock', 'car', 'crate', 'scrub', 'cactus', 'boulder', 'jetty', 'canopy', 'caveroof', 'ladder', 'yard', 'furn']);   // (too small to see from there, or indoors)
   /** The same buildings as plain boxes with their roofs, and the trees as bare crowns. No ground. */
   function buildFar(cx, cz) {
     const x0 = cx * CHUNK, z0 = cz * CHUNK;
@@ -1211,8 +1271,8 @@ vBlade = position.y;
       pushBox(boxes, b, paint(b)[0], 0);
     }
     for (const r of buildingsIn.get(key(cx, cz)) || []) {
-      if (r.roof) pushRoof(roof, r, pick(ROOF_COLORS, r.look ?? r.bldg), wallColor(r));
-      else if (r.type === 'warehouse') pushRoof(roof, r, pick(METAL_ROOFS, r.look ?? r.bldg), wallColor(r), true);
+      if (r.roof) pushRoof(roof, r, roofColor(r), wallColor(r));
+      else if (r.type === 'warehouse') pushRoof(roof, r, roofColor(r), wallColor(r), true);
       else if (r.type === 'building' || r.type === 'civic') pushFlatRoof(boxes, r, wallColor(r));
     }
     for (const h of homesIn.get(key(cx, cz)) || []) pushHomeRoof(roof, h);
@@ -1362,14 +1422,18 @@ vBlade = position.y;
       for (const k of want) if (!chunks.has(k)) missing++;
       // Trees: the full build in chunks close by, the light one further off; and a breeze in the leaves.
       kit.tick(waterTime.value);
+      // And what's in the rooms of the buildings close by (nobody sees a picture on a wall from down the
+      // road), and what stands and hangs round the outside of them (seen from a little further off).
       for (const g of chunks.values()) {
-        const [x0, z0] = g.userData.at || [0, 0], lod = g.userData.treeLod;
-        if (!lod?.length) continue;
+        const [x0, z0] = g.userData.at || [0, 0], lod = g.userData.treeLod, ins = g.userData.inside, outs = g.userData.outside;
+        if (!lod?.length && !ins?.length && !outs?.length) continue;
         const d = Math.hypot(Math.max(x0 - px, 0, px - x0 - CHUNK), Math.max(z0 - pz, 0, pz - z0 - CHUNK));
-        const near = d < (mobile ? 1 : TREE_FULL);   // phones: the full build only in the chunk you're in
-        if (g.userData.near === near) continue;
-        g.userData.near = near;
-        for (const l of lod) { for (const m of l.full) m.visible = near; for (const m of l.lite) m.visible = !near; }
+        const near = d < (mobile ? 1 : TREE_FULL), close = d < INSIDE_NEAR, round = d < OUTSIDE_NEAR;   // phones: the full trees only in the chunk you're in
+        if (g.userData.near === near && g.userData.close === close && g.userData.round === round) continue;
+        if (g.userData.near !== near && lod) for (const l of lod) { for (const m of l.full) m.visible = near; for (const m of l.lite) m.visible = !near; }
+        if (g.userData.close !== close && ins) for (const m of ins) m.visible = close;
+        if (g.userData.round !== round && outs) for (const m of outs) m.visible = round;
+        g.userData.near = near; g.userData.close = close; g.userData.round = round;
         prime(g);
       }
       // Far stand-ins: built a few a frame, shown only where the full-detail chunk isn't.
@@ -1397,6 +1461,16 @@ vBlade = position.y;
     roofAt(x, z) { return homeRoofs.find((h) => x >= h.minX && x <= h.maxX && z >= h.minZ && z <= h.maxZ) || null; },
     /** How much of the ground around you is still to come (0 once it's all in and the grass is laid). */
     busy() { return missing + (grassJob ? 1 : 0); },
+    /**
+     * Once a frame: the colour of the sky at the horizon and how far into the night it is (0..1), for the
+     * window glass seen from indoors and for how hard the lamps glow.
+     */
+    setRoomSky(horizon, night) {
+      skyGlassMat.color.copy(horizon).multiplyScalar(0.35 + 1.5 * (1 - night));
+      glowMat.color.setScalar(1.5 + 1.3 * night);
+      lampMat.color.setScalar(0.4 + 2.4 * night);   // (a lamp outdoors: dull glass in daylight)
+      litPaneMat.emissiveIntensity = 1.25 * night * night;
+    },
     /** Graphics setting: how far full detail and the far stand-ins reach. Chunks outside go next frame. */
     setRanges(view, farR) { viewRange = view; farRange = farR; },
     /** Graphics setting: grass blades per square metre around you (0 = none). */

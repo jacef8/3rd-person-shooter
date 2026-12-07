@@ -9,6 +9,7 @@ import { createTerrain, biomeName, DEEP_WATER, MAX_STEP_SLOPE, BRIDGE_DECK, DECK
 import { polyDist, lakeDepth, segDist, project, REAL_SIZE } from './geography.js';
 import RIVER from './data/river.json' with { type: 'json' };
 import EXTRA from './data/real-extra.json' with { type: 'json' };
+import { wallRuns, condOf } from './bldg.js';
 export { WATER_LEVEL } from './terrain.js';
 
 export const DEFAULT_WORLD_SIZE = REAL_SIZE;   // 30 x 30 km of the real Bristol, FL area at 1:1
@@ -235,6 +236,9 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
    * height (a town's flattened ground); leave it null to sit the building on the terrain.
    */
   const STOREY = 3.4, WALL = 0.3, DOOR_W = 1.6, DOOR_H = 2.4;
+  // `inF` on a wall: which of the box's own faces look into a room (1: +x, 2: -x, 4: +z, 8: -z), so the
+  // inside of a wall can be finished as a room's wall and not as the outside of the building.
+  const IN_FACE = { n: 4, s: 8, w: 1, e: 2 };
   function shell(minX, minZ, maxX, maxZ, h, type, zone, base = null, opts = {}) {
     const w = maxX - minX, d = maxZ - minZ;
     let y0 = base, storey = STOREY, total = h;
@@ -254,7 +258,7 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     // Doorways: small buildings get one, bigger ones a pair on opposite sides so you can run through.
     const sides = ['n', 's', 'w', 'e'];
     const doors = new Set();
-    const rec = { minX, minZ, maxX, maxZ, type, floor: y0, ...(opts.sink ? { pad: base } : {}), doors: [], top: y0 + (oneStorey ? wallH + 0.3 : total), roof: opts.roof || null, bldg, ...(opts.real ? { real: 1 } : {}), ...(opts.name ? { name: opts.name } : {}) };
+    const rec = { minX, minZ, maxX, maxZ, type, floor: y0, ...(opts.sink ? { pad: base } : {}), doors: [], top: y0 + (oneStorey ? wallH + 0.3 : total), ceil: y0 + wallH, roof: opts.roof || null, bldg, ...(opts.real ? { real: 1 } : {}), ...(opts.name ? { name: opts.name } : {}) };
     buildings.push(rec);
     if (Math.max(w, d) < 10) doors.add(sides[Math.floor(rand() * 4)]);
     else if (rand() < 0.5) { doors.add('n'); doors.add('s'); } else { doors.add('w'); doors.add('e'); }
@@ -264,8 +268,8 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       const fixed0 = side === 'n' ? minZ : side === 's' ? maxZ - WALL : side === 'w' ? minX : maxX - WALL;
       const seg = (a, b, y, hh) => {
         if (b - a < 0.05) return;
-        if (horiz) box(a, fixed0, b, fixed0 + WALL, hh, type, { ...part, y0: y });
-        else box(fixed0, a, fixed0 + WALL, b, hh, type, { ...part, y0: y });
+        if (horiz) box(a, fixed0, b, fixed0 + WALL, hh, type, { ...part, y0: y, inF: IN_FACE[side] });
+        else box(fixed0, a, fixed0 + WALL, b, hh, type, { ...part, y0: y, inF: IN_FACE[side] });
       };
       if (!doors.has(side)) return seg(a0, a0 + len, y0, wallH);
       // Keep doorways that face the interior wall's end clear of it.
@@ -293,8 +297,8 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       const a0 = (alongX ? minZ : minX) + WALL, a1 = (alongX ? maxZ : maxX) - WALL;
       const g0 = a0 + 1 + rand() * (a1 - a0 - 2 - DOOR_W), g1 = g0 + DOOR_W;
       for (const [a, b] of [[a0, g0], [g1, a1]]) {
-        if (alongX) box(mid - WALL / 2, a, mid + WALL / 2, b, wallH, type, part);
-        else box(a, mid - WALL / 2, b, mid + WALL / 2, wallH, type, part);
+        if (alongX) box(mid - WALL / 2, a, mid + WALL / 2, b, wallH, type, { ...part, inF: 15 });
+        else box(a, mid - WALL / 2, b, mid + WALL / 2, wallH, type, { ...part, inF: 15 });
       }
     }
     // Ceiling (one storey) or the solid upper floors.
@@ -399,6 +403,10 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
   function realShell(cx, cz, ang, rects, h, type, zone, base, opts = {}) {
     // Its own random numbers (from where it stands), so a change to one building never reshuffles the rest of the map.
     const rand = mulberry32((Math.round(cx * 10) * 73856093) ^ (Math.round(cz * 10) * 19349663) ^ seed);
+    // A building within half a degree of square to the map is built square to it: its walls are then plain
+    // boxes (orientedBox), and laying it out turned by that hair would leave the ends of a long wall a
+    // foot off the line everything else about the building (its rooms, its glass, its roof) is drawn on.
+    if (Math.abs(ang) < 0.008) ang = 0;
     const ca = Math.cos(ang), sa = Math.sin(ang);
     const W = (lx, lz) => [cx + lx * ca - lz * sa, cz + lx * sa + lz * ca];
     const y0 = base - opts.sink, storey = STOREY + opts.sink, total = h + opts.sink;
@@ -406,7 +414,8 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     // `look`: what its paint, brick or siding and roof are picked by. The building's row in the county
     // data, which never changes (bldg moves whenever anything earlier in the map is added or taken away).
     const look = opts.si ?? bldg;
-    const part = { shell: 1, bldg, real: 1, look };
+    // (`fy`: the floor inside; `nm`: somebody's named place. Both for whoever draws its rooms: client/interior.js.)
+    const part = { shell: 1, bldg, real: 1, look, fy: base, ...(opts.name ? { nm: 1 } : {}) };
     const obox = (x0, z0, x1, z1, hh, yy, extra = {}) => {
       const [wx, wz] = W((x0 + x1) / 2, (z0 + z1) / 2);
       const b = orientedBox(wx, wz, (x1 - x0) / 2, (z1 - z0) / 2, ang, { id: boxes.length, h: hh, y0: yy, type, ...part, ...extra });
@@ -423,7 +432,7 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     if (lx1 - lx0 < 5 || lz1 - lz0 < 5) { for (const [x0, z0, x1, z1] of rects) obox(x0, z0, x1, z1, total, y0); return null; }
     const oneStorey = total < storey + 1;
     const wallH = oneStorey ? total - 0.3 : storey;
-    const rec = { ...bb, cx, cz, ang, rects, type, floor: y0, pad: base, doors: [], top: y0 + (oneStorey ? wallH + 0.3 : total), roof: opts.roof || null, bldg, look, real: 1, ...(opts.name ? { name: opts.name } : {}), ...(opts.si != null ? { si: opts.si } : {}) };
+    const rec = { ...bb, cx, cz, ang, rects, type, floor: y0, pad: base, doors: [], top: y0 + (oneStorey ? wallH + 0.3 : total), ceil: y0 + wallH, roof: opts.roof || null, bldg, look, real: 1, ...(opts.name ? { name: opts.name } : {}), ...(opts.si != null ? { si: opts.si } : {}) };
     buildings.push(rec);
     // Outside walls: each piece's edges, minus where another piece carries on past them.
     const EPS = 0.05, runs = [];
@@ -460,10 +469,11 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       // A wall piece along this run, `WALL` thick, on the inside of the line.
       const seg = (a, b, yy, hh) => {
         if (b - a < 0.05) return;
-        if (r.side === 'n') obox(a, r.at, b, r.at + WALL, hh, yy);
-        else if (r.side === 's') obox(a, r.at - WALL, b, r.at, hh, yy);
-        else if (r.side === 'w') obox(r.at, a, r.at + WALL, b, hh, yy);
-        else obox(r.at - WALL, a, r.at, b, hh, yy);
+        const inF = { inF: IN_FACE[r.side] };
+        if (r.side === 'n') obox(a, r.at, b, r.at + WALL, hh, yy, inF);
+        else if (r.side === 's') obox(a, r.at - WALL, b, r.at, hh, yy, inF);
+        else if (r.side === 'w') obox(r.at, a, r.at + WALL, b, hh, yy, inF);
+        else obox(r.at - WALL, a, r.at, b, hh, yy, inF);
       };
       if (!doorRuns.has(r)) { seg(r.a, r.b, y0, wallH); continue; }
       const c = r.a + r.len * (0.3 + rand() * 0.4), da = c - DOOR_W / 2, db = c + DOOR_W / 2;
@@ -493,9 +503,10 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       const g0 = a0 + 1 + rand() * (a1 - a0 - 2 - DOOR_W), g1 = g0 + DOOR_W;
       gapL = alongX ? [mid, (g0 + g1) / 2] : [(g0 + g1) / 2, mid];
       for (const [a, b] of [[a0, g0], [g1, a1]]) {
-        if (alongX) obox(mid - WALL / 2, a, mid + WALL / 2, b, wallH, y0);
-        else obox(a, mid - WALL / 2, b, mid + WALL / 2, wallH, y0);
+        if (alongX) obox(mid - WALL / 2, a, mid + WALL / 2, b, wallH, y0, { inF: 15 });   // (a wall inside: every side of it is a room's)
+        else obox(a, mid - WALL / 2, b, mid + WALL / 2, wallH, y0, { inF: 15 });
       }
+      rec.part = [alongX ? 1 : 0, +mid.toFixed(2), +g0.toFixed(2), +g1.toFixed(2)];   // the wall across the room, for whoever fits the room out: across x or z, where, and the gap in it
     }
     // A ceiling over each piece (or the solid upper floors).
     for (const [x0, z0, x1, z1] of rects) {
@@ -1537,6 +1548,106 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
   // Loot spots and camps are kept clear of the lazy trees too.
   for (const p of [...spawns, ...campSites]) reserve({ minX: p.x - 1.5, minZ: p.z - 1.5, maxX: p.x + 1.5, maxZ: p.z + 1.5 });
 
+  /**
+   * Yards: what stands outside the county's real buildings, by the kind of place each is and the state
+   * it is in (shared/bldg.js condOf: the same wear its rooms and its paint show). Chairs and plant pots
+   * by a kept house's front door; its air conditioner, its bins, a gas tank or a stack of firewood round
+   * the sides; a bin, a paper box, an ice chest or a bench out front of a shop and a dumpster behind it;
+   * a trough and barrels at a barn; pallets and drums at a warehouse; dumped junk at a derelict place.
+   * All of it solid (cover to fight from, and nothing a player walks through), each piece against a wall,
+   * clear of every doorway and ladder, on level dry ground, off the roads and off the loot.
+   * Drawn by client/exterior.js pushYard. Sizes: along the wall, out from it, high.
+   */
+  const YARD = { chair: [0.62, 0.62, 0.92], pot: [0.46, 0.46, 0.8], acunit: [0.9, 0.85, 0.95], cans: [1.3, 0.62, 1.0], tank: [1.7, 0.8, 1.05], woodpile: [1.9, 0.55, 1.05], junk: [1.7, 0.85, 0.85],
+    bin: [0.56, 0.56, 0.95], paperbox: [0.5, 0.46, 1.05], icebox: [1.6, 0.8, 1.7], bench: [1.6, 0.55, 0.85], dumpster: [1.9, 1.15, 1.35], pallets: [1.2, 1.0, 0.9], planter: [1.0, 1.0, 0.95],
+    barrel: [0.64, 0.64, 0.92], trough: [1.9, 0.66, 0.62], drums: [1.32, 0.66, 0.92] };
+  // What each kind of place may have, and how likely kept up, worn, derelict: by its front door, and round its other walls.
+  const YARD_FOR = {
+    home: { door: [['chair', 0.8, 0.45, 0], ['pot', 0.7, 0.3, 0], ['chair', 0.4, 0.1, 0], ['pot', 0.4, 0, 0], ['junk', 0, 0.08, 0.5]],
+      wall: [['acunit', 0.7, 0.6, 0.35], ['cans', 0.8, 0.7, 0.3], ['tank', 0.3, 0.3, 0.2], ['woodpile', 0.15, 0.2, 0.12], ['junk', 0, 0.12, 0.45]] },
+    building: { door: [['bin', 0.85, 0.7, 0.3], ['paperbox', 0.5, 0.3, 0.15], ['icebox', 0.35, 0.2, 0.08], ['bench', 0.45, 0.25, 0]],
+      wall: [['dumpster', 0.6, 0.6, 0.45], ['acunit', 0.5, 0.4, 0.2], ['pallets', 0.4, 0.5, 0.35], ['junk', 0, 0.15, 0.5]] },
+    civic: { door: [['bench', 0.8, 0.6, 0.2], ['planter', 0.7, 0.4, 0.1], ['bin', 0.7, 0.5, 0.2], ['planter', 0.5, 0.2, 0]],
+      wall: [['dumpster', 0.5, 0.5, 0.4], ['acunit', 0.7, 0.6, 0.3]] },
+    barn: { door: [['barrel', 0.6, 0.6, 0.4], ['barrel', 0.3, 0.3, 0.2]],
+      wall: [['trough', 0.6, 0.5, 0.35], ['woodpile', 0.45, 0.4, 0.3], ['pallets', 0.35, 0.35, 0.3], ['junk', 0.05, 0.15, 0.4]] },
+    warehouse: { door: [['drums', 0.5, 0.5, 0.4]],
+      wall: [['pallets', 0.8, 0.7, 0.5], ['dumpster', 0.6, 0.6, 0.5], ['pallets', 0.6, 0.5, 0.3], ['drums', 0.5, 0.5, 0.4], ['junk', 0, 0.1, 0.4]] },
+  };
+  if (real.yards !== false && buildings.some((r) => r.real)) {
+    const lootAt = new Map(), cellOf = (cx, cz) => (cx + 8192) * 16384 + cz + 8192;
+    for (const p of spawns) { const k = cellOf(Math.floor(p.x / 4), Math.floor(p.z / 4)); if (!lootAt.has(k)) lootAt.set(k, []); lootAt.get(k).push(p); }
+    const nearLoot = (x, z, rr) => {
+      const cx = Math.floor(x / 4), cz = Math.floor(z / 4);
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const l = lootAt.get(cellOf(cx + i, cz + j)); if (l && l.some((p) => (p.x - x) ** 2 + (p.z - z) ** 2 < rr * rr)) return true; }
+      return false;
+    };
+    for (const r of buildings) {
+      const kit = r.real && r.rects && r.doors?.length ? YARD_FOR[r.type] : null;
+      if (!kit) continue;
+      // (its own random numbers, from its own number: a change to one building never reshuffles another's yard)
+      const cond = condOf(r), rnd = mulberry32((Math.imul((r.look ?? r.bldg) | 0, 668265263) ^ seed ^ 0x9e3779b9) >>> 0);
+      const ca = Math.cos(r.ang), sa = Math.sin(r.ang);
+      const W = (lx, lz) => [r.cx + lx * ca - lz * sa, r.cz + lx * sa + lz * ca];
+      const L = (x, z) => { const dx = x - r.cx, dz = z - r.cz; return [dx * ca + dz * sa, -dx * sa + dz * ca]; };
+      const runs = wallRuns(r.rects), doorsL = r.doors.map((d) => L(d.x, d.z));
+      // The way out of each doorway, in the building's frame: nothing stands in it.
+      const ways = r.doors.map((d, i) => { const ox = d.out[0] * ca + d.out[1] * sa, oz = -d.out[0] * sa + d.out[1] * ca; return [doorsL[i][0], doorsL[i][1], ox, oz]; });
+      const placed = [];
+      /** Stand one against the wall `q`, its middle `u` along it: false if it can't go there. */
+      const stand = (kind, q, u) => {
+        const [Lk, Dk, Hk] = YARD[kind], o0 = 0.06, o1 = o0 + Dk;
+        if (u - Lk / 2 < q.a + 0.15 || u + Lk / 2 > q.b - 0.15) return false;
+        const x0 = q.nz ? u - Lk / 2 : q.at + (q.nx > 0 ? o0 : -o1), x1 = q.nz ? u + Lk / 2 : q.at + (q.nx > 0 ? o1 : -o0);
+        const z0 = q.nz ? q.at + (q.nz > 0 ? o0 : -o1) : u - Lk / 2, z1 = q.nz ? q.at + (q.nz > 0 ? o1 : -o0) : u + Lk / 2;
+        if (r.rects.some(([a, b, c, d]) => x0 < c && x1 > a && z0 < d && z1 > b)) return false;                                  // into another wing of the building
+        if (placed.some(([a, b, c, d]) => x0 < c + 0.25 && x1 > a - 0.25 && z0 < d + 0.25 && z1 > b - 0.25)) return false;       // on what's already out here
+        const side = Lk <= 0.7 ? 1.25 : 2.1;   // (small things may stand close beside a door; big ones keep back from it)
+        for (const [dx, dz, ox, oz] of ways) {
+          const ax = Math.abs(oz) * side + Math.abs(ox) * 2.25, az = Math.abs(ox) * side + Math.abs(oz) * 2.25, mx = dx + ox * 1.75, mz = dz + oz * 1.75;   // from 0.5 m inside to 4 m out
+          if (x0 < mx + ax && x1 > mx - ax && z0 < mz + az && z1 > mz - az) return false;
+        }
+        const [wx, wz] = W((x0 + x1) / 2, (z0 + z1) / 2), cs = [W(x0, z0), W(x1, z0), W(x0, z1), W(x1, z1)];
+        const gc = terrain.exact(wx, wz), hs = cs.map(([x, z]) => terrain.exact(x, z)), lo = Math.min(gc, ...hs), hi = Math.max(gc, ...hs);
+        if (hi - lo > 0.3 || Math.abs(gc - r.pad) > 0.5 || lo < 0.5) return false;                                               // level ground at the building's own level, and dry
+        if (roadDist(wx, wz, 16) < 1.5 + Math.max(Lk, Dk) / 2 || nearRail(wx, wz, 4) || nearLoot(wx, wz, 1.4)) return false;
+        const bx0 = Math.min(...cs.map((c) => c[0])), bx1 = Math.max(...cs.map((c) => c[0])), bz0 = Math.min(...cs.map((c) => c[1])), bz1 = Math.max(...cs.map((c) => c[1]));
+        if (!inBounds(bx0, bz0, bx1, bz1)) return false;
+        for (const b of grid.rect(bx0 - 1.1, bz0 - 1.1, bx1 + 1.1, bz1 + 1.1, [], true)) {
+          if ((b.shell || b.type === 'furn') && b.bldg === r.bldg) continue;   // its own walls (it stands against one) and what's indoors
+          if (b.type === 'canopy' || b.type === 'caveroof') continue;
+          const m = b.type === 'ladder' ? 1.1 : 0.3;                            // (room to get on a ladder)
+          if (bx0 < b.maxX + m && bx1 > b.minX - m && bz0 < b.maxZ + m && bz1 > b.minZ - m) return false;
+        }
+        const b = orientedBox(wx, wz, q.nz ? Lk / 2 : Dk / 2, q.nz ? Dk / 2 : Lk / 2, r.ang, { id: boxes.length, h: Hk + gc - lo + 0.25, y0: lo - 0.25, type: 'yard', furn: kind, bldg: r.bldg,
+          fr: [+(q.nx * ca - q.nz * sa).toFixed(4), +(q.nx * sa + q.nz * ca).toFixed(4)], fl: Lk, fd: Dk, gy: +gc.toFixed(2), fs: Math.floor(rnd() * 1e6), cd: cond });
+        boxes.push(b); grid.insert(b); placed.push([x0, z0, x1, z1]);
+        return true;
+      };
+      // By the front door (its first doorway): a side each, then further along the wall.
+      const q0 = runs.find((q) => (q.nz ? Math.abs(doorsL[0][1] - q.at) < 0.5 && doorsL[0][0] > q.a && doorsL[0][0] < q.b : Math.abs(doorsL[0][0] - q.at) < 0.5 && doorsL[0][1] > q.a && doorsL[0][1] < q.b));
+      let n = rnd() < 0.5 ? 0 : 1;
+      for (const [kind, ...chance] of kit.door) {
+        if (rnd() >= chance[cond] || !q0) continue;
+        const Lk = YARD[kind][0], du = q0.nz ? doorsL[0][0] : doorsL[0][1], first = (Lk <= 0.7 ? 1.3 : 2.15) + Lk / 2;
+        for (let t = 0; t < 6; t++) if (stand(kind, q0, du + ((n + t) % 2 ? -1 : 1) * (first + Math.floor(t / 2) * 0.8))) break;
+        n++;
+      }
+      // Round the other walls. A shop keeps its road side clear (its glass front is there: client/interior.js shopFront).
+      let road = null;
+      if (r.type === 'building' || r.type === 'civic') {
+        let nd = 60;
+        for (const sg of roadGrid.near(r.cx, r.cz, 60)) { const h = segDist(r.cx, r.cz, sg.x1, sg.z1, sg.x2, sg.z2); if (h.d < nd) { nd = h.d; road = L(sg.x1 + (sg.x2 - sg.x1) * h.t, sg.z1 + (sg.z2 - sg.z1) * h.t); } }
+      }
+      const walls = runs.filter((q) => { if (q.len < 2.2) return false; if (!road) return true; const m = (q.a + q.b) / 2, wx = q.nx ? q.at : m, wz = q.nz ? q.at : m, dx = road[0] - wx, dz = road[1] - wz; return (dx * q.nx + dz * q.nz) / (Math.hypot(dx, dz) || 1) < 0.5; });
+      for (const [kind, ...chance] of kit.wall) {
+        if (rnd() >= chance[cond] || !walls.length) continue;
+        const Lk = YARD[kind][0];
+        for (let t = 0; t < 5; t++) { const q = walls[Math.floor(rnd() * walls.length)], u = q.a + 0.3 + Lk / 2 + rnd() * Math.max(0, q.len - Lk - 0.6); if (q.len >= Lk + 0.6 && stand(kind, q, u)) break; }
+      }
+    }
+  }
+
   // ---- lazy countryside: trees (longleaf pine flatwoods, hardwood hills, cypress swamps), rocks,
   // scrub, and (without real data) roadside homesteads standing in for the real rural houses.
   const NATURE_TILE = 128;
@@ -1659,6 +1770,10 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       // Hosford Elementary & Junior High (16864 NE SR 65): its big building has no name in the source data.
       { text: 'Hosford School', ...project(30.38895, -84.79764, size), kind: 'place', place: 'school' }].filter(onMap) : []),
   ];
+  // A place given its name after its walls went up (a town's trading post, a hand-placed shop) is kept up
+  // like any other named place, so its walls say so too: a room is finished from either its building's
+  // record or its walls, and both must agree (client/interior.js styleOf).
+  { const named = new Set(buildings.filter((r) => r.real && r.name).map((r) => r.bldg)); for (const b of boxes) if (b.shell && b.real && !b.nm && named.has(b.bldg)) b.nm = 1; }
   return {
     seed, size, half, boxes, buildings, grid, terrain, houses, towns, roads, roadGrid, highways, bridges: decks, landmarks, labels, contacts, terminals,
     lootSpawns: spawns, landingZones, campSites, origin: geo.origin, centre: geo.centre,
