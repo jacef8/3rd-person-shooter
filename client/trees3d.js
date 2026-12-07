@@ -15,43 +15,36 @@ import * as THREE from 'three';
 // ---------------------------------------------------------------- textures, drawn once
 function rng(seed) { let s = seed >>> 0 || 1; return () => { s = Math.imul(s ^ (s >>> 15), 2246822519) + 0x9e3779b9 >>> 0; s ^= s >>> 13; return (s >>> 0) / 4294967296; }; }
 
+// The plant sheet (client/textures/foliage.webp, drawn by tools/build_plants.py): four cells side by side.
+export const CELLS = 4;
+const CELL = { leaf: 0, needle: 1, moss: 2, palmetto: 3 };
+
+// ---------------------------------------------------------------- how leaves are lit
 /**
- * Foliage, three cells side by side: broad leaves (left), pine needle tufts (middle), Spanish moss
- * (right). Each is a clump with ragged gaps, so the sky shows through.
+ * Lighting for cut-out leaves (tree crowns, palmetto fans, grass), added to a material's shader:
+ *   - both sides of a card are lit by the normal it was given (out from the crown), not flipped on the
+ *     back: a crown is lit as one rounded mass, bright on its sunny side and dark on the other
+ *   - sunlight shines through leaves: looking toward the sun, they glow yellow-green
+ *   - drawn small and far off, a cut-out thins away to nothing (its picture is averaged, and less of
+ *     it passes the cut): the cut is eased with distance, so far crowns stay as full as near ones
+ * `tex`: [texture, width, height] of the picture, for working out how small it's being drawn.
  */
-function foliageTexture() {
-  const S = 256, c = document.createElement('canvas'); c.width = S * 3; c.height = S;
-  const x = c.getContext('2d'), r = rng(11);
-  // Broad leaves: hundreds of small leaves, thicker in the middle of the clump.
-  for (let i = 0; i < 1300; i++) {
-    const a = r() * Math.PI * 2, d = Math.sqrt(r()) * S * 0.46, px = S / 2 + Math.cos(a) * d, py = S / 2 + Math.sin(a) * d * 0.9;
-    const g = 120 + r() * 80 | 0, sh = 1 - d / (S * 1.1);
-    x.fillStyle = `rgb(${(g * 0.6 * sh + 15) | 0},${(g * sh + 25) | 0},${(g * 0.38 * sh + 10) | 0})`;
-    x.save(); x.translate(px, py); x.rotate(r() * Math.PI); x.beginPath(); x.ellipse(0, 0, 4 + r() * 4, 2 + r() * 2.2, 0, 0, Math.PI * 2); x.fill(); x.restore();
-  }
-  // Pine needles: bursts of long thin needles out from a few points.
-  x.lineCap = 'round';
-  for (let b = 0; b < 12; b++) {
-    const cx = S + S * (0.25 + r() * 0.5), cy = S * (0.25 + r() * 0.5);
-    for (let i = 0; i < 90; i++) {
-      const a = r() * Math.PI * 2, l = S * (0.12 + r() * 0.2), g = 115 + r() * 75 | 0;
-      x.strokeStyle = `rgb(${(g * 0.62) | 0},${(g + 15) | 0},${(g * 0.4) | 0})`; x.lineWidth = 1.2 + r() * 1.4;
-      x.beginPath(); x.moveTo(cx, cy); x.quadraticCurveTo(cx + Math.cos(a) * l * 0.5, cy + Math.sin(a) * l * 0.5 + l * 0.08, cx + Math.cos(a) * l, cy + Math.sin(a) * l + l * 0.15); x.stroke();
-    }
-  }
-  // Spanish moss: grey-green strands hanging down.
-  for (let i = 0; i < 160; i++) {
-    let px = S * 2 + S * (0.15 + r() * 0.7), py = r() * S * 0.15; const l = S * (0.3 + r() * 0.6), v = 120 + r() * 50 | 0;
-    x.strokeStyle = `rgb(${v - 10},${v + 5},${v - 20})`; x.lineWidth = 1 + r() * 1.5;
-    x.beginPath(); x.moveTo(px, py);
-    for (let y = 0; y < l; y += 8) { px += (r() - 0.5) * 4; x.lineTo(px, py + y); }
-    x.stroke();
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-  return t;
+export function foliageLight(sh, tex, thru = 0.45) {
+  sh.uniforms.uTexSize = { value: new THREE.Vector2(tex[1], tex[2]) };
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec2 uTexSize;')
+    .replace('#include <map_fragment>', `#include <map_fragment>
+#ifdef USE_MAP
+{ vec2 tx = vMapUv * uTexSize, ddx = dFdx( tx ), ddy = dFdy( tx );
+  float lod = max( 0.0, 0.5 * log2( max( dot( ddx, ddx ), dot( ddy, ddy ) ) ) );
+  diffuseColor.a = min( 1.0, diffuseColor.a * ( 1.0 + lod * 0.32 ) ); }
+#endif`)
+    .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize( vNormal );')
+    .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+#if NUM_DIR_LIGHTS > 0
+{ float through = pow( clamp( dot( - geometryViewDir, directionalLights[ 0 ].direction ), 0.0, 1.0 ), 2.0 );
+  reflectedLight.directDiffuse += directionalLights[ 0 ].color * diffuseColor.rgb * vec3( 1.1, 1.2, 0.5 ) * ( through * ${thru.toFixed(2)} * RECIPROCAL_PI ); }
+#endif`);
 }
-const CELL = { leaf: 0, needle: 1, moss: 2 };
 
 // ---------------------------------------------------------------- geometry builders
 /** Collects triangles: positions, normals, uvs, colours. */
@@ -101,12 +94,15 @@ function tube(b, pts, sides, col) {
 function clump(b, r, at, size, cell, centre, tint, planes = 3, hang = false) {
   const Q = new THREE.Quaternion(), E = new THREE.Euler(), A = new THREE.Vector3(), Bv = new THREE.Vector3(), Nrm = new THREE.Vector3();
   Nrm.set(at[0] - centre[0], (at[1] - centre[1]) * 1.4 + 0.7, at[2] - centre[2]).normalize();   // out from the crown, leaning up to catch the sky
-  const shade = 0.82 + 0.18 * Math.max(0, Math.min(1, (at[1] - centre[1]) / 0.25 + 0.6));   // the underside of the crown is darker
+  // Shade inside the crown: the heart and the underside are darker (leaves above and around them
+  // block the sky), the outside and the top catch the light. That depth is what makes it read as a mass.
+  const out = Math.min(1, Math.hypot(at[0] - centre[0], (at[1] - centre[1]) * 1.3, at[2] - centre[2]) / 0.3);
+  const shade = (0.55 + 0.45 * Math.max(0, Math.min(1, (at[1] - centre[1]) / 0.25 + 0.6))) * (0.7 + 0.3 * out);
   for (let q = 0; q < planes; q++) {
     if (hang) E.set(0, r() * Math.PI, 0); else E.set((r() - 0.5) * 1.6, q * Math.PI / planes + r() * 0.6, (r() - 0.5) * 1.6);
     Q.setFromEuler(E);
     A.set(size / 2, 0, 0).applyQuaternion(Q); Bv.set(0, hang ? size : size / 2, 0).applyQuaternion(Q);
-    const o = b.p.length / 3, u0 = cell / 3, u1 = (cell + 1) / 3;
+    const o = b.p.length / 3, u0 = cell / CELLS, u1 = (cell + 1) / CELLS;
     const cy = hang ? at[1] - size / 2 : at[1];
     const corners = [[-1, -1, u0, 0], [1, -1, u1, 0], [1, 1, u1, 1], [-1, 1, u0, 1]];
     for (const [sx, sy, uu, vv] of corners) {
@@ -121,7 +117,7 @@ function clump(b, r, at, size, cell, centre, tint, planes = 3, hang = false) {
 }
 
 // Bark colour comes from the photos now (pine bark, oak bark): this only shades each kind a little.
-const BARK = { pine: [1, 0.97, 0.94], oak: [0.95, 0.95, 0.95], gum: [0.85, 0.87, 0.9] };
+const BARK = { pine: [1.12, 0.82, 0.62], oak: [0.72, 0.66, 0.56], gum: [0.7, 0.68, 0.64] };   // (pine bark is red-brown plates: under a blue sky the photo alone read as grey concrete; oak trunks in full sun came out as pale as birch)
 // The photo leaves and needles carry their own colour now: this only shifts each kind a little.
 const GREEN = { pine: [0.88, 1.08, 0.78], oak: [1, 1.02, 0.95], live: [0.9, 0.98, 0.84] };
 
@@ -157,7 +153,7 @@ function branchPts(r, from, dir, len, r0, bend, steps = 3) {
 // ---------------------------------------------------------------- the four kinds
 function longleaf(seed, lite) {
   const r = rng(seed), wood = buf(), leaves = buf();
-  const trunk = trunkPts(r, 1, 0.016, 0.004, lite ? 4 : 8, 0.012);
+  const trunk = trunkPts(r, 1, 0.013, 0.004, lite ? 4 : 8, 0.012);
   tube(wood, trunk, lite ? 5 : 8, BARK.pine);
   const crown0 = 0.66 + r() * 0.08, centre = [trunk[trunk.length - 1][0], 0.85, trunk[trunk.length - 1][2]];
   const n = lite ? 6 : 11 + (r() * 4 | 0);
@@ -175,7 +171,7 @@ function longleaf(seed, lite) {
 }
 function slash(seed, lite) {
   const r = rng(seed), wood = buf(), leaves = buf();
-  const trunk = trunkPts(r, 1, 0.017, 0.004, lite ? 4 : 8, 0.016);
+  const trunk = trunkPts(r, 1, 0.014, 0.004, lite ? 4 : 8, 0.016);
   tube(wood, trunk, lite ? 5 : 8, BARK.pine);
   const crown0 = 0.45 + r() * 0.1, centre = [trunk[trunk.length - 1][0], 0.74, trunk[trunk.length - 1][2]];
   const n = lite ? 8 : 16 + (r() * 5 | 0);
@@ -214,7 +210,20 @@ function liveOak(seed, lite) {
       clump(leaves, r, [at[0], at[1] + 0.05, at[2]], lite ? 0.3 : 0.22, CELL.leaf, centre, GREEN.live, lite ? 2 : 3);
     }
     // Spanish moss hanging off the limb.
-    if (!lite) for (let m = 0; m < 2; m++) { const at = along(limb, 0.35 + r() * 0.5); clump(leaves, r, [at[0], at[1] - 0.01, at[2]], 0.12 + r() * 0.08, CELL.moss, centre, [1, 1, 1], 2, true); }
+    if (!lite) for (let m = 0; m < 2; m++) { const at = along(limb, 0.35 + r() * 0.5); clump(leaves, r, [at[0], at[1] - 0.01, at[2]], 0.12 + r() * 0.08, CELL.moss, centre, [0.95, 0.86, 0.6], 2, true); }
+  }
+  // The heart of the crown, over the fork: a few upright limbs and the leaves on and between them. (The
+  // spreading limbs all lead away from it, so from the side the tree was a ring of leaves with the sky
+  // showing through the middle.)
+  for (let k = 0; k < (lite ? 2 : 3); k++) {
+    const a = r() * Math.PI * 2;
+    const up = branchPts(r, [top[0], top[1] - 0.01, top[2]], [Math.cos(a) * 0.35, 1, Math.sin(a) * 0.35], 0.3 + r() * 0.08, 0.016, 0, 2);
+    if (!lite) tube(wood, up, 5, BARK.oak);
+    for (const t of lite ? [1] : [0.6, 1]) clump(leaves, r, along(up, t), lite ? 0.34 : 0.26, CELL.leaf, centre, GREEN.live, lite ? 2 : 3);
+  }
+  for (let k = 0; k < (lite ? 2 : 5); k++) {
+    const a = r() * Math.PI * 2, d = 0.06 + r() * 0.16;
+    clump(leaves, r, [Math.cos(a) * d, 0.6 + r() * 0.2, Math.sin(a) * d], lite ? 0.32 : 0.25, CELL.leaf, centre, GREEN.live, lite ? 2 : 3);
   }
   return { wood: toGeo(wood), leaves: toGeo(leaves) };
 }
@@ -250,35 +259,33 @@ const VARIANTS = { longleaf: 2, slash: 2, liveOak: 1, roundOak: 1 };   // pines 
  * leaves, and the two materials (bark, and alpha-cut foliage) with their shadow-casting versions.
  */
 export function makeTreeKit() {
-  // Leaves, needles and Spanish moss: photo scans (Poly Haven, CC0) built into one sheet by
-  // tools/build_foliage.py. The drawn sheet (foliageTexture) shows until it has loaded.
-  const fol = foliageTexture();
-  new THREE.TextureLoader().load('/textures/foliage.png', (t) => {
-    t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-    for (const m of [leafMat, leafDepth]) { m.map = t; m.needsUpdate = true; }
-  });
+  // Leaves, pine needles, Spanish moss and palmetto fans: one sheet (tools/build_plants.py).
+  const fol = new THREE.TextureLoader().load('/textures/foliage.webp', () => { leafMat.visible = true; });
+  fol.colorSpace = THREE.SRGBColorSpace; fol.anisotropy = 4;
   // Bark: photo scans (Poly Haven, CC0): plated red-brown pine bark, furrowed grey-brown oak bark.
   const barkPhoto = (name) => {
     const ld = new THREE.TextureLoader();
     const t = ld.load(`/textures/pbr/${name}.jpg`); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
     const n = ld.load(`/textures/pbr/${name}_n.jpg`); n.wrapS = n.wrapT = THREE.RepeatWrapping;
-    return new THREE.MeshStandardMaterial({ map: t, normalMap: n, vertexColors: true, roughness: 0.95, metalness: 0 });
+    return new THREE.MeshStandardMaterial({ map: t, normalMap: n, vertexColors: true, roughness: 0.95, metalness: 0, envMapIntensity: 0.4 });
   };
   const pineBarkMat = barkPhoto('pinebark'), oakBarkMat = barkPhoto('oakbark');
   const woodMat = pineBarkMat;
-  const leafMat = new THREE.MeshStandardMaterial({ map: fol, vertexColors: true, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.9, metalness: 0, alphaToCoverage: true });
-  // A breath of wind in the leaves: the outer ends of the crown move a little.
+  // (No sky reflection on leaves: on dark leaves its sheen read as a pale, milky film over every crown.)
+  const leafMat = new THREE.MeshStandardMaterial({ map: fol, vertexColors: true, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 1, metalness: 0, alphaToCoverage: true, envMapIntensity: 0, visible: false });
   const windT = { value: 0 };
   leafMat.onBeforeCompile = (sh) => {
     sh.uniforms.uWind = windT;
+    // A breath of wind in the leaves: the outer ends of the crown move a little.
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uWind;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 { vec4 wp = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
   float k = position.y * position.y * 0.012;
   transformed.x += sin(uWind * 1.3 + wp.x * 0.13 + position.y * 3.0) * k;
   transformed.z += sin(uWind * 1.1 + wp.z * 0.17 + position.x * 5.0) * k; }`);
+    foliageLight(sh, [fol, CELLS * 512, 512]);
   };
-  const leafDepth = new THREE.MeshDepthMaterial({ map: fol, alphaTest: 0.45, depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+  const leafDepth = new THREE.MeshDepthMaterial({ map: fol, alphaTest: 0.4, depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
   const kinds = {};
   for (const [kind, names] of Object.entries(KINDS)) {
     kinds[kind] = [];

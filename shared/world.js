@@ -298,8 +298,9 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       }
     }
     // Ceiling (one storey) or the solid upper floors.
-    if (oneStorey) box(minX, minZ, maxX, maxZ, 0.3, type, { ...part, y0: y0 + wallH });
-    else box(minX, minZ, maxX, maxZ, total - storey, type, { ...part, y0: y0 + storey });
+    // (`lid`: its underside is a room's ceiling, and is drawn as one)
+    if (oneStorey) box(minX, minZ, maxX, maxZ, 0.3, type, { ...part, y0: y0 + wallH, lid: 1 });
+    else box(minX, minZ, maxX, maxZ, total - storey, type, { ...part, y0: y0 + storey, lid: 1 });
     // Loot inside: one spot per ~120 m² of floor, up to 3, kept off the walls.
     const n = zone ? Math.max(1, Math.min(3, Math.floor((w * d) / 120))) : 0;
     for (let k = 0; k < n; k++) {
@@ -498,8 +499,8 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     }
     // A ceiling over each piece (or the solid upper floors).
     for (const [x0, z0, x1, z1] of rects) {
-      if (oneStorey) obox(x0, z0, x1, z1, 0.3, y0 + wallH);
-      else obox(x0, z0, x1, z1, total - storey, y0 + storey);
+      if (oneStorey) obox(x0, z0, x1, z1, 0.3, y0 + wallH, { lid: 1 });
+      else obox(x0, z0, x1, z1, total - storey, y0 + storey, { lid: 1 });
     }
     // A flat roof: a ladder up to it, on the longest wall without a door (the back or a side).
     if (opts.ladder) {

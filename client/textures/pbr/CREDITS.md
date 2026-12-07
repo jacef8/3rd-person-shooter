@@ -21,5 +21,5 @@ attribution needed, given anyway. Colour maps at 1024 px; `_n` are the OpenGL no
 | pinebark | pine_bark (the pines) |
 | oakbark | bark_brown_02 (the oaks) |
 
-`../foliage.png` (tree leaves, pine needles, Spanish moss) is built by `tools/build_foliage.py` from
-Poly Haven's **tree_small_02** leaf sprays and **pine_tree_01** needle sprigs (both CC0); the moss is drawn.
+`../foliage.webp` (tree leaves, pine needles, Spanish moss, a saw palmetto fan) and `../grasstuft.webp`
+(grass tufts) are drawn in code by `tools/build_plants.py`: no downloaded pictures in them.

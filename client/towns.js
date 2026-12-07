@@ -85,14 +85,59 @@ const GEO = {
   box: new THREE.BoxGeometry(1, 1, 1),
 };
 for (const g of Object.values(GEO)) g.userData.shared = true;
+// The light a street lamp throws on the ground at night: a soft round pool, drawn over whatever is under
+// it and blended as "this many times brighter", so road lines and sidewalk joints stay in it. (A lamp is
+// no real light here: forty of those would be paid for by every surface in town, day and night.)
+const POOL_R = 9, POOL_GAIN = new THREE.Color(5.0, 3.2, 1.3);   // (warm: what it multiplies is the blue of moonlight)
+let poolK = 0;
+MAT.pool = new THREE.ShaderMaterial({
+  uniforms: { uGain: { value: new THREE.Color() }, uScreen: { value: 0 } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform vec3 uGain; uniform float uScreen; varying vec2 vUv;
+    void main() {
+      vec2 d = vUv - 0.5;
+      vec3 gain = uGain * pow(max(0.0, 1.0 - dot(d, d) * 4.0), 2.2);
+      // Blended as picture * (1 + this). With no post-processing the picture is already developed (tone
+      // curve and grade done), and there "x times brighter" on a night street's dark ground comes out
+      // near x^0.7 in red down to x^0.36 in blue (measured against the post-processed picture). That
+      // picture also holds nothing over 1, so one pass can at most double it: the pool is drawn twice
+      // there (MAT.pool2), each pass the square root of the whole.
+      gl_FragColor = vec4(uScreen > 0.5 ? pow(1.0 + gain, vec3(0.35, 0.30, 0.18)) - 1.0 : gain, 1.0);
+    }`,
+  transparent: true, depthWrite: false, visible: false,
+  blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.DstColorFactor, blendDst: THREE.OneFactor,
+  blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+  polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+});
+// The second pass, for the picture drawn straight to the screen (same shader, same values).
+MAT.pool2 = MAT.pool.clone(); MAT.pool2.uniforms = MAT.pool.uniforms;
+let poolDirect = false;
+/** Before a pool is drawn: is this going straight to the screen, or to the post-processing's own picture? */
+function poolTone(renderer) { MAT.pool.uniforms.uGain.value.copy(POOL_GAIN).multiplyScalar(poolK); MAT.pool.uniforms.uScreen.value = renderer.getRenderTarget() ? 0 : 1; }
+/** One lamp's pool, following the ground under it. */
+function poolPatch(out, ground, x, z) {
+  const N = 6, base = out.pos.length / 3;
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+    const px = x + (i / N - 0.5) * POOL_R * 2, pz = z + (j / N - 0.5) * POOL_R * 2;
+    out.pos.push(px, ground(px, pz) + 0.12, pz); out.uv.push(i / N, j / N);
+  }
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const p = base + j * (N + 1) + i; out.idx.push(p, p + N + 1, p + 1, p + 1, p + N + 1, p + N + 2); }
+}
 // Paving: the photographed asphalt for lots, a lighter tint of it for concrete sidewalks.
 const asphaltTex = new THREE.TextureLoader().load('/textures/pbr/asphalt.jpg');
 asphaltTex.wrapS = asphaltTex.wrapT = THREE.RepeatWrapping; asphaltTex.colorSpace = THREE.SRGBColorSpace; asphaltTex.anisotropy = 4;
+// (Sidewalk concrete: the trowelled-plaster photo at a finer scale, in a warm grey. Plain, it was a
+// flat white band, the brightest thing on any street.)
+const concreteTex = new THREE.TextureLoader().load('/textures/pbr/stucco.jpg');
+concreteTex.wrapS = concreteTex.wrapT = THREE.RepeatWrapping; concreteTex.colorSpace = THREE.SRGBColorSpace; concreteTex.anisotropy = 4; concreteTex.repeat.set(2.5, 2.5);
 const PAVE = {
-  lot: new THREE.MeshStandardMaterial({ map: asphaltTex, color: 0xb4b4b4, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-  walk: new THREE.MeshStandardMaterial({ color: 0xbcb7ad, roughness: 0.9, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
-  line: new THREE.MeshBasicMaterial({ color: 0xe8e6de }),
+  lot: new THREE.MeshStandardMaterial({ map: asphaltTex, roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+  walk: new THREE.MeshStandardMaterial({ map: concreteTex, color: 0xd6d1c5, roughness: 0.9, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
+  line: new THREE.MeshStandardMaterial({ color: 0xe8e6de, roughness: 0.9 }),   // (lit like everything else: unlit, the stall lines glowed at night)
 };
+// A lot is the same worn asphalt as the road beside it, a shade darker (the road shader draws the photo
+// at 1.74 times its own brightness and pulls its brown toward grey; a lot drawn at 0.46 was near black).
+PAVE.lot.color.setRGB(1.42, 1.46, 1.54);
 /** A patch of ground following the terrain: corner c, along u for `a` metres, along n for `b` metres. */
 function drape(out, ground, c, u, n, a, b, step = 2.5) {
   const nu = Math.max(1, Math.ceil(a / step)), nn = Math.max(1, Math.ceil(b / step)), base = out.pos.length / 3;
@@ -301,6 +346,12 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
         lights.forEach(([x, z, yaw], i) => { q.setFromAxisAngle(up, yaw); im.setMatrixAt(i, m4.compose(new THREE.Vector3(x, ground(x, z), z), q, one)); });
         im.castShadow = geo === GEO.pole; detail(im, mid);
       }
+      const pool = { pos: [], uv: [], idx: [] };
+      for (const [x, z, yaw] of lights) poolPatch(pool, ground, x + Math.sin(yaw) * 1.7, z + Math.cos(yaw) * 1.7);   // (under the lamp's head, out on its arm)
+      const pg = new THREE.BufferGeometry(); pg.userData.cellOwn = true;
+      pg.setAttribute('position', new THREE.Float32BufferAttribute(pool.pos, 3)); pg.setAttribute('uv', new THREE.Float32BufferAttribute(pool.uv, 2)); pg.setIndex(pool.idx);
+      const pm = new THREE.Mesh(pg, MAT.pool); pm.renderOrder = -1; pm.onBeforeRender = poolTone; detail(pm, mid);
+      const pm2 = new THREE.Mesh(pg, MAT.pool2); pm2.renderOrder = -1; pm2.onBeforeRender = poolTone; detail(pm2, mid);
     }
     for (const h of hyd.get(`${cx},${cz}`) || []) hydrants.push(h);
     if (hydrants.length) {
@@ -332,8 +383,9 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
     });
   }
   return {
-    /** Build what's near (a cell per call at most) and drop what's far. */
-    update(px, pz) {
+    /** Build what's near (a cell per call at most) and drop what's far. `direct`: the picture is drawn straight to the screen (no post-processing). */
+    update(px, pz, direct = false) {
+      poolDirect = direct;
       const ci = Math.floor(px / CELL), cj = Math.floor(pz / CELL), n = Math.ceil((opts.lowPower ? 260 : RANGE) / CELL);   // (phones and TV boxes: past Low's view, no further)
       let built = false;
       for (let r = 0; r <= n && !built; r++) for (let i = ci - r; i <= ci + r && !built; i++) for (let j = cj - r; j <= cj + r && !built; j++) {
@@ -378,7 +430,14 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
       }
       return false;
     },
-    /** For night: how bright the street lamps and signs glow (0..1). */
-    setGlow(k) { MAT.lamp.emissive.setRGB(0.27 + k * 0.73, 0.23 + k * 0.6, 0.13 + k * 0.35); for (const g of cells.values()) for (const m of g.userData.mats) m.emissiveIntensity = 0.25 + k * 0.75; },
+    /**
+     * For night: how bright the street lamps and signs glow (0..1), and how dark it is (0 by day, 1 at
+     * night). A lamp lit on a rainy afternoon shows as lit, but its light on the ground is lost in the day's.
+     */
+    setGlow(k, dark = 0) {
+      MAT.lamp.emissive.setRGB(0.27 + k * 0.73, 0.23 + k * 0.6, 0.13 + k * 0.35); MAT.lamp.emissiveIntensity = 1 + k * dark * 5;   // (bright enough at night for the bloom to catch)
+      for (const g of cells.values()) for (const m of g.userData.mats) m.emissiveIntensity = 0.25 + k * 0.75;
+      poolK = dark * Math.sqrt(dark); MAT.pool.visible = poolK > 0.02; MAT.pool2.visible = MAT.pool.visible && poolDirect;   // (by the dark alone: at dusk the pools are already coming up)
+    },
   };
 }

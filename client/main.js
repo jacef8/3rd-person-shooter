@@ -16,8 +16,8 @@ import { createPlaces } from '/places.js';
 import { createVoice } from '/voice.js';
 import { withCounty } from '/shared/county.js';
 import { withEdits } from '/shared/edits.js';
-import { createEnvironment, worldClock, clockLabel } from '/daynight.js';
-import { createPost } from '/post.js';
+import { createEnvironment, worldClock, clockLabel, LOOK } from '/daynight.js';
+import { createPost, gradeGLSL, GRADE } from '/post.js';
 import { OUTFITS as LOOK_OUTFITS, DYES, cleanLook } from '/shared/looks.js';
 import { Sky as EnvSky } from '/addons/objects/Sky.js';
 import { attachPerson, animatePerson, handsOnGun, handsOnBars, chestAt, hangFrom, preloadPeople, flinch } from '/people.js';
@@ -75,13 +75,14 @@ renderer.debug.checkShaderErrors = /[?&]debug\b/.test(location.search);
 // The colour grade (a touch more contrast, richness and warmth) done in the tone mapping every material
 // already does, for when the picture is drawn straight to the screen (Low, and phones below Ultra):
 // the same look as the post-processing grade without its extra whole-screen pass.
-THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace('vec3 CustomToneMapping( vec3 color ) { return color; }', `vec3 CustomToneMapping( vec3 color ) {
-  vec3 c = pow( ACESFilmicToneMapping( color ), vec3( 1.0 / 2.2 ) );
-  c = ( c - 0.5 ) * 1.1 + 0.5;
-  float l = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
-  c = mix( vec3( l ), c, 1.08 ) + vec3( 0.025, 0.00875, -0.025 );
-  return pow( clamp( c, 0.0, 1.0 ), vec3( 2.2 ) );
+THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace('vec3 CustomToneMapping( vec3 color ) { return color; }', `${gradeGLSL('dzGrade', GRADE.contrast.toFixed(3), GRADE.saturation.toFixed(3), GRADE.tone.toFixed(3))}
+vec3 CustomToneMapping( vec3 color ) {
+  return pow( dzGrade( pow( ACESFilmicToneMapping( color ), vec3( 1.0 / 2.2 ) ) ), vec3( 2.2 ) );
 }`);
+// Haze: a plain, even fade with distance, the same in the near world and the far landscape. (The
+// built-in kind is squared: nothing close by, then a wall. This one never hides anything; it only
+// makes far-off things a little paler and bluer than near ones, which is what gives the land depth.)
+THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace('float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );', 'float fogFactor = 1.0 - exp( - fogDensity * vFogDepth );');
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = LOW_POWER ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;   // soft-edged shadows (phones: the cheaper filter)
 // Phones and TV boxes redraw the shadows every third frame, not every frame: drawing them is a second
@@ -127,6 +128,7 @@ function applyGfx(mode = gfxMode) {
   try { localStorage.setItem('dz_gfx_v2', '1'); } catch { /* private mode */ }
   state.view?.setRanges(g.view, g.far);
   state.view?.setGrass((g.grass || 0) * (perf.grassCut ? 0.5 : 1));
+  state.view?.setShadowReach(sun.castShadow ? reach : 0);
   post ??= createPost(renderer, scene, camera, drawWorld);
   post.setQuality(postQuality(mode));
   // (Drawn straight to the screen: the grade goes into the tone mapping. Through the post-processing,
@@ -213,14 +215,28 @@ const envSky = new EnvSky(); envSky.scale.setScalar(1000);
 // second time from the same side, with no shadows (and wash them all out).
 if (envSky.material.uniforms.showSunDisc) envSky.material.uniforms.showSunDisc.value = 0;
 const envScene = new THREE.Scene(); envScene.add(envSky);
+// The sky model shows its bright horizon in every direction below the horizon too, so anything facing
+// down (a ceiling, the underside of a crown or an eave) was lit from below by sky. Below the horizon is
+// the ground: in sun it gives back a little under half of that, in its own warm colour (the fill that
+// keeps a shaded wall or trunk from going dark and blue).
+{ const land = new THREE.Mesh(new THREE.CircleGeometry(950, 32).rotateX(-Math.PI / 2).translate(0, -2, 0),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 0.45, 0.3), blending: THREE.MultiplyBlending, premultipliedAlpha: true, transparent: true, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
+  land.renderOrder = 1; land.frustumCulled = false; envScene.add(land); }
 const pmrem = new THREE.PMREMGenerator(renderer);
 const envDir = new THREE.Vector3(0, -1, 0);
-let envRT = null, envAt = 0;
+let envRT = null, envAt = 0, envClouds = -1;
+// The light in a room (see the frame loop): by day near white, by night a dim grey; each with what comes
+// back up off the floor. (The day's bounce is plain grey: any warmth in it and a white ceiling, lit by
+// nothing else, came out khaki.)
+const ROOM_LIGHT = new THREE.Color(0xd8d2c4), ROOM_BOUNCE = new THREE.Color(0xa8a8a8), ROOM_NIGHT = new THREE.Color(0x787b83), ROOM_NIGHT_BOUNCE = new THREE.Color(0x45474c);
 function updateSkyLight(now) {
   const es = state.env?.state;
-  if (/[?&]noenv\b/.test(location.search)) return;   // (testing: without the sky light)
-  if (!es || (envAt && now - envAt < 20000 && envDir.angleTo(es.sunDir) < 0.03)) return;
-  envAt = now; envDir.copy(es.sunDir);
+  if (!es || /[?&]noenv\b/.test(location.search)) return;   // (testing: without the sky light)
+  // Remade only when it would look different: the sun has moved a couple of degrees, or the cloud has
+  // changed. (It was on a 20 s timer as well: under a steady sky that's a dropped frame or two on a
+  // phone, three times a minute, for nothing. And not at night, when the sky's light isn't used.)
+  if (envAt && (now - envAt < 8000 || es.night > 0.97 || (envDir.angleTo(es.sunDir) < 0.03 && Math.abs(es.clouds - envClouds) < 0.04))) return;
+  envAt = now; envDir.copy(es.sunDir); envClouds = es.clouds;
   const u = envSky.material.uniforms;
   u.sunPosition.value.copy(es.sunDir);
   u.turbidity.value = 3.5 + es.clouds * 8; u.rayleigh.value = 1.3 * (1 - es.clouds * 0.6); u.mieCoefficient.value = 0.0015; u.mieDirectionalG.value = 0.6;
@@ -317,16 +333,30 @@ function initWorld(m) {
     g.userData.bars.visible = false;
     state.contactMeshes.push(g);
   }
-  // River landings: a post with a sign at the head of each jetty; swamp camps get a sign overhead.
+  // River landings: a painted board with the landing's name, on a post at the head of each jetty;
+  // swamp camps get a sign overhead.
+  const dockPostGeo = new THREE.CylinderGeometry(0.07, 0.085, 2.4, 8), postMat = new THREE.MeshStandardMaterial({ color: 0x5a4330, roughness: 0.9 }), boardEdge = new THREE.MeshStandardMaterial({ color: 0xe9e4d6, roughness: 0.8 });
+  const dockBoard = (name) => {
+    const c = Object.assign(document.createElement('canvas'), { width: 512, height: 176 }), g2 = c.getContext('2d'), text = name.toUpperCase();
+    g2.fillStyle = '#1f4a5e'; g2.fillRect(0, 0, 512, 176);
+    g2.strokeStyle = '#e9e4d6'; g2.lineWidth = 8; g2.strokeRect(10, 10, 492, 156);
+    g2.fillStyle = '#f2eee2'; g2.textAlign = 'center'; g2.textBaseline = 'middle';
+    let px = 68;
+    do { px -= 4; g2.font = `700 ${px}px Archivo, sans-serif`; } while (g2.measureText(text).width > 440 && px > 24);
+    g2.fillText(text, 256, 92);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+    return new THREE.MeshStandardMaterial({ map: t, roughness: 0.8 });
+  };
   for (const d of map.docks) {
     const g = new THREE.Group();
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 2.2, 8), new THREE.MeshStandardMaterial({ color: 0x5a4330 }));
-    post.position.y = 1.1;
-    const sign = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.5, 0.06), new THREE.MeshStandardMaterial({ color: 0x2b5d7a }));
-    sign.position.y = 2.0;
+    const posts = [-0.86, 0.86].map((px) => { const m = new THREE.Mesh(dockPostGeo, postMat); m.position.set(px, 1.2, 0); m.castShadow = true; return m; });   // a post each side, the board between
+    const face = dockBoard(d.name);
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.55, 0.06), [boardEdge, boardEdge, boardEdge, boardEdge, face, face]);
+    sign.position.y = 2.0; sign.castShadow = true;
     const label = makeLabel(`⚓ ${d.name}`, 0.006, '#7fd6ff');
     label.position.y = 2.8;
-    g.add(post, sign, label);
+    g.add(...posts, sign, label);
     g.userData.label = label;
     g.position.set(d.x, ground(d.x, d.z), d.z);
     g.rotation.y = Math.atan2(d.nx, d.nz);
@@ -457,7 +487,7 @@ function syncHouses(list) {
         door.castShadow = true;
       }
       const label = makeLabel('', 0.012);
-      label.position.set(def.x, ground(def.x, def.z) + (def.kind === 'vehicle' ? 4.6 : def.kind === 'room' ? 6 : 5.2), def.z);
+      label.position.set(def.x, ground(def.x, def.z) + (def.kind === 'vehicle' ? 4.6 : def.kind === 'room' ? 6 : def.kind === 'shack' || def.kind === 'boathouse' ? 6.6 : 5.2), def.z);   // (clear of a shack's roof)
       scene.add(door, label);
       const lantern = makeLantern(def, d);
       scene.add(lantern);
@@ -718,8 +748,11 @@ function setLabel(s, text, color = '#fff') {
   g.clearRect(0, 0, 512, 96);
   if (!text) { s.userData.tex.needsUpdate = true; return; }
   // Name tags: sharp text on a solid dark chip (no outline or glow around the letters).
-  g.font = "700 40px 'Atkinson Hyperlegible', 'Segoe UI', sans-serif";
+  const face = "'Atkinson Hyperlegible', 'Segoe UI', sans-serif";
+  g.font = `700 40px ${face}`;
   g.textAlign = 'center'; g.textBaseline = 'middle';
+  const full = g.measureText(text).width;
+  if (full > 464) g.font = `700 ${Math.max(20, Math.floor(40 * 464 / full))}px ${face}`;   // a long one is set smaller, not cut off at both ends
   const w = Math.min(500, g.measureText(text).width + 36);
   g.fillStyle = 'rgba(22, 26, 34, 0.92)';
   g.beginPath(); g.roundRect(256 - w / 2, 18, w, 62, 16); g.fill();
@@ -2553,7 +2586,7 @@ setInterval(() => { if (state.me && (state.me.taserReadyAt || 0) > Date.now() - 
 // for it on whatever you're playing with. The server follows what you do (server/index.js TUT) and
 // puts the ★ marker where you need to go.
 const tutEl = Object.assign(document.createElement('div'), { id: 'tut', hidden: true });
-$('hud').append(tutEl);
+$('tracker').after(tutEl);   // (in the top-left column: under what's going on, over the fight feed)
 const TUT_TOTAL = 9;
 function tutText(t) {
   const pad = state.inputMode === 'pad', touchy = state.touchUI && !pad;
@@ -3739,6 +3772,9 @@ addEventListener('pointermove', (e) => {
 });
 $('mapZoomIn').onclick = () => { mapView.zoom = Math.min(60, mapView.zoom * 1.5); drawMapCanvas(); };
 $('mapZoomOut').onclick = () => { mapView.zoom = Math.max(1, mapView.zoom / 1.5); drawMapCanvas(); };
+// (The window resized or the phone turned with the map open: draw it again at its new size. Left alone it
+// was the old picture stretched, or nothing at all if it had no room before.)
+addEventListener('resize', () => { if (state.mapOpen) drawMapCanvas(); });
 
 // ------------------------------------------------------------------ gunsmith
 const gs = { selectedId: null, slot: 'optic', hover: null, explode: 0, explodeTarget: 0, model: null, modelKey: '' };
@@ -6506,12 +6542,21 @@ function frame(now) {
   const tl = toCam.length();
   toCam.normalize();
   const hit = rayAgainstBoxes(pivot.x, pivot.y, pivot.z, toCam.x, toCam.y, toCam.z, solidsNear(pivot.x, pivot.z, tl + 1), tl);
-  const camDist = Math.max(0.3, Math.min(tl, hit.t - 0.25));
+  let camDist = Math.max(0.3, Math.min(tl, hit.t - 0.25));
+  // In a shack the camera stays under its roof, pulled in toward you the way a wall pulls it: up
+  // above it, all you'd see is the roof from outside.
+  if (toCam.y > 0.02 && state.view.roofOver(state.x, state.z) > pivot.y) {
+    for (let i = 0; i < 8 && camDist > 0.3; i++) {
+      const lid = state.view.roofOver(pivot.x + toCam.x * camDist, pivot.z + toCam.z * camDist);
+      if (!lid || pivot.y + toCam.y * camDist < lid - 0.3) break;
+      camDist = Math.max(0.3, camDist * 0.8);
+    }
+  }
   // Ease the camera out to its distance (walls still pull it in at once, so it never clips through).
   state.camDist = aim ? camDist : Math.min(camDist, (state.camDist ?? camDist) + (camDist - (state.camDist ?? camDist)) * Math.min(1, dt * 8));
   camera.position.copy(pivot).addScaledVector(toCam, state.camDist);
   // A soft lag on the pivot itself, so the view glides behind you instead of being bolted on.
-  if (!aim && !afloat && state.camLag && camera.position.distanceTo(state.camLag) < 3) camera.position.lerp(state.camLag, Math.max(0, 1 - dt * 22));   // (not in a ride: at speed the lag reads as judder)
+  if (!aim && !afloat && state.camLag && camera.position.distanceTo(state.camLag) < 3) camera.position.lerp(state.camLag, Math.exp(-dt * 27.4));   // (not in a ride: at speed the lag reads as judder. The same glide at any frame rate: as 1 - dt * 22 it vanished on a long frame, so every hitch also jerked the view forward)
   state.camLag = camera.position.clone();
   // Kept above the ground and the water, except dived under it, when the camera goes down with you
   // (and never sits right at the surface, half in and half out).
@@ -6554,7 +6599,7 @@ function frame(now) {
   // Hide stash labels you're standing right under.
   for (const [id, v] of houseVis) { const h = state.map.houses[id]; v.label.visible = Math.hypot(h.x - state.x, h.z - state.z) > 9; }
   { const t0 = performance.now(); state.view.update(state.x, state.z, state.boat ? Math.abs(state.boat.speed || 0) : state.me?.boat ? 12 : 0); PT.add('world', t0); }
-  { const t0 = performance.now(); state.towns?.update(state.x, state.z); PT.add('towns', t0); }
+  { const t0 = performance.now(); state.towns?.update(state.x, state.z, !post?.on); PT.add('towns', t0); }
   for (const g of state.contactMeshes) {
     g.visible = Math.abs(g.position.x - state.x) < 300 && Math.abs(g.position.z - state.z) < 300;
     // Name tags float at a fixed size: up close they'd fill the screen, so they hide within 7 m.
@@ -6585,9 +6630,22 @@ function frame(now) {
     // with the day (none at night: the sky model has no moon).
     // Indoors (the camera inside a building, below its roof) the sky can't light the room: fade it.
     const cx = camera.position.x, cz = camera.position.z;
-    const roofed = state.map.buildings.some((q) => cx > q.minX && cx < q.maxX && cz > q.minZ && cz < q.maxZ && camera.position.y < q.top && insideBuilding(q, cx, cz, 0.1));
+    const roofed = state.view.roofOver(cx, cz) > camera.position.y || state.map.buildings.some((q) => cx > q.minX && cx < q.maxX && cz > q.minZ && cz < q.maxZ && camera.position.y < q.top && insideBuilding(q, cx, cz, 0.1));
     state.skyIn = (state.skyIn ?? 1) + ((roofed ? 0.25 : 1) - (state.skyIn ?? 1)) * Math.min(1, dt * 4);
-    scene.environmentIntensity = 0.2 * state.skyIn * (1 - state.env.state.night) * (1 - Math.min(0.6, state.env.state.fog * 40));   // (the sky model is bright: it holds the sun too)
+    // Under a roof. Eyes adjust as they do at night: the picture is developed a little brighter, so the
+    // daylight outside the doorway glares, as it really does. And the room has its own light, the day's
+    // (or the moon's) bounced round it off walls and floor: a good deal of it, nearer white than the sky's
+    // blue, and coming up from below nearly as much as down. (The sky's light can't be let in to do
+    // this: it has no walls in it, and it turned a white room blue from every side, floor included.)
+    const inK = (1 - state.skyIn) / 0.75, nightK = state.env.state.night;
+    renderer.toneMappingExposure *= 1 + LOOK.indoors * inK;
+    hemi.intensity *= 1 + (LOOK.roomFill - 1 - nightK) * inK;
+    const room = LOOK.room * inK * (1 - nightK);
+    if (room > 0.001) { hemi.color.lerp(ROOM_LIGHT, room); hemi.groundColor.lerp(ROOM_BOUNCE, room); }
+    // (By night the same, in a dim grey: the night sky's deep blue, turned up to fill a room, painted pale
+    // walls electric blue over a black floor and ceiling.)
+    if (inK * nightK > 0.001) { hemi.color.lerp(ROOM_NIGHT, inK * nightK); hemi.groundColor.lerp(ROOM_NIGHT_BOUNCE, inK * nightK); }
+    scene.environmentIntensity = LOOK.env * state.skyIn * state.skyIn * (1 - state.env.state.night) * (1 - Math.min(0.6, state.env.state.fog * 40));   // (the sky model is bright: it holds the sun too. Squared: a sixteenth of it reaches into a room, where it turned white walls blue)
     hemi.intensity *= scene.environment ? 0.8 + 0.2 * state.env.state.night : 1;
     updateLanterns(now);
     if (now - (state.clockShown || 0) > 1000) { state.clockShown = now; $('whereClock').textContent = clockLabel(state.env.state.clock); }
@@ -6628,7 +6686,7 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Debug/test hook (used by the automated smoke test).
-window.__dz = { setMyLook, nadeFx, nadeArc, openGunsmith, openInventory, state, send, renderer, boatVis, structVis, houseVis, voice, openChat, openQuickChat, me: () => selfMesh };   // (me(): your character as it is now)
+window.__dz = { setMyLook, nadeFx, nadeArc, openGunsmith, openInventory, state, send, renderer, boatVis, structVis, houseVis, voice, openChat, openQuickChat, me: () => selfMesh, scene, camera, sun, hemi, PT, LOOK, get post() { return post; } };   // (me(): your character as it is now)
 
 // ------------------------------------------------------------------ touch controls
 // Phones without a controller: a thumbstick on the left (push to the edge to sprint), drag anywhere

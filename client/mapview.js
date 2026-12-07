@@ -16,28 +16,31 @@ const PLACE_INK = { pawn: '#ffd27a', airstrip: '#ffffff', sheriff: '#9cc3ff', 'f
 const CHIP = { bg: '#171a21', line: '#2a2f3a', ink: '#ffffff', road: '#ffd27a', place: '#9fe39f', routeBg: '#1d3f73', routeLine: '#5d8fd6' };
 
 const GC = { plains: [104, 124, 68], forest: [58, 86, 44], desert: [214, 206, 170], mountain: [128, 104, 66], swamp: [52, 68, 40], sand: [204, 189, 140], water: [47, 107, 138], deep: [30, 72, 100] };
-// Real land cover (terrain.cover): woods dark, pasture bright, each farm field its own crop.
-const COVER_RGB = { 1: [60, 60, 34], 2: [104, 106, 62], 3: [112, 138, 70], 5: [98, 108, 82], 6: [204, 189, 140], 9: [78, 96, 56] };
-const FIELDS = [[150, 122, 80], [118, 142, 62], [166, 154, 94], [136, 128, 70]];
-/** The real ground cover's colour (0-255 RGB) at a point, or null where there's no land cover data. */
-export function coverColor(terrain, x, z) {
+// Real land cover (terrain.cover), as the 3D ground's colours (screen colours: worldview.js turns them
+// into how much light the ground gives back). Up close the woods are their floor: pine straw and
+// leaves. From far off (FAR_RGB) they're the tops of the trees. Each farm field has its own crop.
+const COVER_RGB = { 1: [116, 96, 64], 2: [104, 106, 62], 3: [100, 128, 58], 5: [100, 118, 66], 6: [198, 182, 136], 9: [78, 96, 56] };
+const FAR_RGB = { ...COVER_RGB, 1: [54, 80, 42] };
+const FIELDS = [[150, 122, 80], [112, 140, 60], [166, 154, 94], [136, 128, 70]];
+/** The real ground cover's colour (0-255 RGB) at a point, or null where there's no land cover data. `far`: as seen from a long way off. */
+export function coverColor(terrain, x, z, far = false) {
   const c = terrain.cover ? terrain.cover(x, z) : 0;
   if (!c || c === 8) return null;
   if (c === 4) { const i = Math.floor(x / 90), j = Math.floor(z / 90); return FIELDS[(Math.imul(i, 73856093) ^ Math.imul(j, 19349663)) >>> 0 & 3]; }
-  return COVER_RGB[c] || null;
+  return (far ? FAR_RGB : COVER_RGB)[c] || null;
 }
-/** Ground colour (0-255 RGB) of dry land at a point: the real cover (or the biome blend), with sand along the water's edge. */
-/** The real cover's colour blended across the four nearest cells (10 m): soft edges, not squares. */
+/** The real cover's colour, from far off, blended across the four nearest cells (10 m): soft edges, not squares. */
 function coverColorSmooth(terrain, x, z) {
   const S = terrain.coverStep || 20, fx = x / S, fz = z / S, i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
   let r = 0, g = 0, b = 0, w = 0;
   for (const [di, dj, wt] of [[0, 0, (1 - u) * (1 - v)], [1, 0, u * (1 - v)], [0, 1, (1 - u) * v], [1, 1, u * v]]) {
-    const c = coverColor(terrain, (i + di) * S, (j + dj) * S);
+    const c = coverColor(terrain, (i + di) * S, (j + dj) * S, true);
     if (!c || wt === 0) continue;
     r += c[0] * wt; g += c[1] * wt; b += c[2] * wt; w += wt;
   }
   return w ? [r / w, g / w, b / w] : null;
 }
+/** Ground colour (0-255 RGB) of dry land at a point, as seen from far off: the real cover (or the biome blend), with sand along the water's edge. */
 export function landColor(terrain, x, z, h) {
   // With real land cover, that's the colour (fast: no biome blend), sand right at the water.
   if (terrain.hasCover) {
@@ -50,7 +53,7 @@ export function landColor(terrain, x, z, h) {
   const c = [0, 0, 0];
   for (const k of ['plains', 'forest', 'desert', 'mountain']) for (let i = 0; i < 3; i++) c[i] += GC[k][i] * b[k];
   for (let i = 0; i < 3; i++) c[i] += GC.swamp[i] * b.sea;
-  const cc = coverColor(terrain, x, z);
+  const cc = coverColor(terrain, x, z, true);
   if (cc) for (let i = 0; i < 3; i++) c[i] = cc[i] * 0.85 + c[i] * 0.15;
   return c;
 }

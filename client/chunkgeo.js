@@ -10,7 +10,7 @@ export const COLORS = {
   housewall: [0.54, 0.43, 0.32], ownwall: [0.31, 0.54, 0.35], crate: [1.0, 0.54, 0.16], cover: [0.61, 0.61, 0.58],
   rock: [0.48, 0.48, 0.46], border: [0.17, 0.18, 0.2], car: [0.45, 0.2, 0.2], adobe: [0.78, 0.62, 0.45],
   boulder: [0.44, 0.42, 0.4], cactus: [0.3, 0.5, 0.25], cavewall: [0.38, 0.36, 0.34], caveroof: [0.4, 0.38, 0.35],
-  rockwall: [0.62, 0.5, 0.38], logwall: [0.36, 0.25, 0.16], plankwall: [0.55, 0.42, 0.28], jetty: [0.5, 0.38, 0.25],
+  rockwall: [0.62, 0.5, 0.38], logwall: [0.36, 0.25, 0.16], plankwall: [0.55, 0.42, 0.28], jetty: [0.68, 0.66, 0.58],
   roomwall: [0.66, 0.63, 0.58], dam: [0.62, 0.62, 0.6], scrub: [0.35, 0.42, 0.24],
   tower: [0.6, 0.62, 0.64], beacon: [0.9, 0.12, 0.08], tank: [0.86, 0.88, 0.9], fence: [0.56, 0.58, 0.6], equipment: [0.5, 0.55, 0.5],
   pole: [0.38, 0.28, 0.19], solar: [0.12, 0.16, 0.28], counter: [0.42, 0.3, 0.2], rack: [0.3, 0.22, 0.15], marker: [0.95, 0.95, 0.92], hangar: [0.66, 0.68, 0.68], plane: [0.93, 0.93, 0.9], windsock: [1, 0.45, 0.1],
@@ -25,8 +25,15 @@ export const BLOCK_COLORS = [[0.84, 0.83, 0.8], [0.78, 0.76, 0.7], [0.86, 0.82, 
 export const CIVIC_COLORS = [[0.62, 0.36, 0.28], [0.7, 0.44, 0.33], [0.8, 0.76, 0.68], [0.56, 0.33, 0.27]];
 export const ROOF_COLORS = [[0.3, 0.28, 0.27], [0.42, 0.24, 0.18], [0.36, 0.37, 0.39], [0.5, 0.5, 0.48], [0.26, 0.3, 0.34]];
 export const METAL_ROOFS = [[0.62, 0.63, 0.64], [0.55, 0.57, 0.58], [0.3, 0.36, 0.44], [0.45, 0.22, 0.18]];   // galvanised, faded blue, barn red
-export const FLOOR_COLORS = { home: [0.5, 0.38, 0.26], farmhouse: [0.5, 0.38, 0.26], barn: [0.42, 0.36, 0.28], civic: [0.56, 0.5, 0.42] };
-export const FLOOR_DEFAULT = [0.5, 0.5, 0.49];
+// (as paint colours: worn boards, packed dirt, tile and concrete. Greyer than the furniture's wood, so a
+// table doesn't vanish into the floor it stands on.)
+export const FLOOR_COLORS = { home: [0.5, 0.42, 0.34], farmhouse: [0.5, 0.42, 0.34], barn: [0.46, 0.4, 0.33], civic: [0.6, 0.55, 0.48] };
+// The underside of the box over a room (shared/world.js `lid`): a painted ceiling, bare boards in a
+// barn, sheet steel in a warehouse. (Drawn as the box's sides are, it was the outside wall's colour and
+// one pixel of its texture: a dark lid on every room.)
+export const CEILING = [0.88, 0.89, 0.9];
+export const CEILINGS = { barn: [0.62, 0.54, 0.44], warehouse: [0.72, 0.73, 0.74] };
+export const FLOOR_DEFAULT = [0.56, 0.56, 0.54];
 export const VEHICLE_COLORS = { rv: [0.86, 0.84, 0.78], bus: [0.95, 0.72, 0.12], truck: [0.82, 0.82, 0.84], houseboat: [0.55, 0.65, 0.72] };
 // North Florida palette: farm fields, pine flatwoods, white sandhills, red-clay hills, river swamp.
 export const GROUND = {
@@ -37,8 +44,13 @@ export const CAR_COLORS = [[0.48, 0.13, 0.13], [0.16, 0.25, 0.42], [0.27, 0.27, 
 export const hash = (id) => (Math.imul(id | 0, 2654435761 | 0) >>> 0);
 export const pick = (list, id) => list[hash(id) % list.length];
 
-/** Append a box (no bottom face) to flat geometry arrays. A turned box is built in its own frame and turned into place. */
-export function pushBox(buf, b, color, tile, noBottom = false) {
+/**
+ * Append a box to flat geometry arrays. A turned box is built in its own frame and turned into place.
+ * `tile`: metres of wall to one repeat of its texture (0: plain). `topTile`: the same for its top (a
+ * deck's boards, laid by where it is, so decks side by side line up); tops are plain otherwise.
+ * `under`: [buffer, colour] for its underside, where that is a room's ceiling.
+ */
+export function pushBox(buf, b, color, tile, noBottom = false, topTile = 0, under = null) {
   const turned = b.ang !== undefined;
   const { minX, minZ, maxX, maxZ } = turned ? { minX: -b.hw, minZ: -b.hd, maxX: b.hw, maxZ: b.hd } : b;
   const ca = turned ? b.ca : 1, sa = turned ? b.sa : 0, ox = turned ? b.cx : 0, oz = turned ? b.cz : 0;
@@ -54,19 +66,20 @@ export function pushBox(buf, b, color, tile, noBottom = false) {
   ];
   for (const [n, corners, width] of faces) {
     if (noBottom && n[1] === -1) continue;   // (standing on the floor: its underside is never seen)
-    const base = buf.pos.length / 3;
-    const top = n[1] === 1;
+    const top = n[1] === 1, ceil = under && n[1] === -1;
+    const out = ceil ? under[0] : buf, paintIn = ceil ? under[1] : color, base = out.pos.length / 3;
     corners.forEach(([x, y, z], i) => {
-      buf.pos.push(ox + x * ca - z * sa, y, oz + x * sa + z * ca);
-      buf.nor.push(n[0] * ca - n[2] * sa, n[1], n[0] * sa + n[2] * ca);
-      const shade = top ? 0.85 : 1;
-      buf.col.push(color[0] * shade, color[1] * shade, color[2] * shade);
-      if (buf.uv) {
-        if (!tile || top || width < 1.2) buf.uv.push(0.02, 0.02);   // a plain wall pixel of the texture
-        else buf.uv.push(((i === 1 || i === 2) ? width : 0) / tile, (y > y0 ? b.h : 0) / tile);
+      out.pos.push(ox + x * ca - z * sa, y, oz + x * sa + z * ca);
+      out.nor.push(n[0] * ca - n[2] * sa, n[1], n[0] * sa + n[2] * ca);
+      const shade = top ? 0.93 : 1;
+      out.col.push(paintIn[0] * shade, paintIn[1] * shade, paintIn[2] * shade);
+      if (out.uv) {
+        if (top && topTile) out.uv.push((ox + x * ca - z * sa) / topTile, (oz + x * sa + z * ca) / topTile);
+        else if (!tile || top || width < 1.2) out.uv.push(0.02, 0.02);   // a plain wall pixel of the texture
+        else out.uv.push(((i === 1 || i === 2) ? width : 0) / tile, (y > y0 ? b.h : 0) / tile);
       }
     });
-    buf.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    out.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
 }
 /** A steel ladder: two rails and a rung every 30 cm, across the box's wider side. */
@@ -195,7 +208,8 @@ export const DOORS = [[0.42, 0.13, 0.1], [0.1, 0.11, 0.12], [0.14, 0.2, 0.34], [
 export const WOODS = [[0.42, 0.28, 0.17], [0.55, 0.38, 0.24], [0.3, 0.2, 0.13], [0.62, 0.5, 0.36]];
 export const FABRICS = [[0.32, 0.36, 0.42], [0.45, 0.3, 0.24], [0.28, 0.38, 0.3], [0.52, 0.48, 0.42], [0.2, 0.22, 0.28], [0.55, 0.22, 0.2]];
 export const BLANKETS = [[0.62, 0.66, 0.72], [0.35, 0.45, 0.62], [0.6, 0.35, 0.35], [0.45, 0.55, 0.42], [0.78, 0.74, 0.62]];
-export const GOODS = [[0.8, 0.25, 0.2], [0.2, 0.45, 0.75], [0.9, 0.75, 0.25], [0.3, 0.6, 0.35], [0.85, 0.85, 0.82], [0.6, 0.35, 0.6], [0.95, 0.55, 0.2]];
+// (Stock on a shelf: cartons, tins, sacks and crates in worn colours. As bright primaries they were toy blocks.)
+export const GOODS = [[0.58, 0.37, 0.33], [0.37, 0.44, 0.54], [0.72, 0.64, 0.47], [0.41, 0.49, 0.4], [0.8, 0.79, 0.75], [0.5, 0.42, 0.36], [0.67, 0.53, 0.38]];   // (paler than they look here: a room's dim light deepens a colour)
 export const METAL = [0.55, 0.57, 0.6], DARK = [0.12, 0.12, 0.13], WHITE = [0.9, 0.9, 0.88], STEEL_BLUE = [0.18, 0.32, 0.6], RACK_ORANGE = [0.85, 0.42, 0.12];
 export function pushFurniture(buf, b) {
   const fx = b.fr?.[0] ?? 0, fz = b.fr?.[1] ?? 1, ca = fz, sa = -fx, ang = Math.atan2(-fx, fz);
@@ -448,6 +462,8 @@ export function paint(b, ownHouse = null) {
     case 'car': return [CAR_COLORS[b.id % CAR_COLORS.length], null];
     case 'vehiclebody': return [VEHICLE_COLORS[b.vtype] || COLORS.cover, null];
     case 'housewall': return [b.houseId === ownHouse ? COLORS.ownwall : COLORS.housewall, null];
+    case 'jetty': return [COLORS.jetty, 'planks'];   // a boarded deck
+    case 'plankwall': return [COLORS.plankwall, 'planks'];   // a river shack or fish camp: weathered boards
     default: return [COLORS[b.type] || COLORS.cover, null];
   }
 }
@@ -467,14 +483,34 @@ export function isChunkBox(b) {
  * those with a shop front (the nearest point of road); `ownHouse`: your own house's id.
  * Returns { name: { pos, nor, col, uv?, idx } } for each non-empty buffer of CHUNK_BUFS.
  */
-export function buildChunkBuffers({ boxes, bldgs, ownHouse = null }) {
+/**
+ * The colours in this file are picked by eye, as on a screen. What a surface gives back of the light
+ * that falls on it is that to the power 2.2 (a mid grey on a screen is a fifth, not a half): drawn
+ * without this, every wall and roof was two or three times too bright (pastel houses, pink roofs,
+ * nothing dark anywhere). Done once here on the finished colours, in place.
+ */
+export function albedoOf(col) {
+  for (let i = 0; i < col.length; i++) col[i] = Math.pow(col[i], 2.2);
+  return col;
+}
+/**
+ * The tin roof of a river shack or fish camp (`h`: its footprint and the top of its walls): rusty or
+ * galvanised sheet at a shallow pitch, overhanging the plank walls. For drawing only.
+ */
+export const TIN_ROOFS = [[0.56, 0.55, 0.52], [0.52, 0.36, 0.26], [0.44, 0.46, 0.47], [0.46, 0.3, 0.22]];
+export const SHACK_RISE = 1.3, SHACK_EAVE = 0.5;   // (as roofPiece makes it for a 12 m shack: the camera is kept under it, client/worldview.js roofOver)
+export function pushHomeRoof(buf, h) {
+  roofPiece(buf, h.minX, h.minZ, h.maxX, h.maxZ, h.top, pick(TIN_ROOFS, h.id), COLORS.plankwall, 1, 0, 0, 0, true);
+}
+export function buildChunkBuffers({ boxes, bldgs, homes = [], ownHouse = null }) {
   const B = Object.fromEntries(CHUNK_BUFS.map((k) => [k, newBuf(UV_BUFS.has(k))]));
   for (const b of boxes) {
     if (b.type === 'ladder') { pushLadder(B.plain, b); continue; }
     if (b.type === 'furn') { pushFurniture(B.furn, b); continue; }
     const [c, tex] = paint(b, ownHouse);
-    pushBox(tex && B[tex] && UV_BUFS.has(tex) ? B[tex] : B.plain, b, c, tex ? 4 : 0);
+    pushBox(tex && B[tex] && UV_BUFS.has(tex) ? B[tex] : B.plain, b, c, tex ? 4 : 0, false, b.type === 'jetty' ? 2.5 : 0, b.lid ? [B.plain, CEILINGS[b.type] || CEILING] : null);
   }
+  for (const h of homes) pushHomeRoof(B.roof, h);
   for (const r of bldgs) {
     if (r.roof) pushRoof(r.type === 'barn' ? B.roof : B.shingles, r, pick(r.type === 'barn' ? METAL_ROOFS : ROOF_COLORS, r.look ?? r.bldg), wallColor(r));
     if (r.type === 'home') pushHouseDetail(B.plain, B.panes, r, pick(ROOF_COLORS, r.look ?? r.bldg).map((v) => v * 0.8));
@@ -495,7 +531,7 @@ export function buildChunkBuffers({ boxes, bldgs, ownHouse = null }) {
     const b = B[k];
     if (!b.idx.length) continue;
     const n = b.pos.length / 3;
-    out[k] = { pos: new Float32Array(b.pos), nor: new Float32Array(b.nor), col: new Float32Array(b.col), idx: n > 65535 ? new Uint32Array(b.idx) : new Uint16Array(b.idx), ...(b.uv ? { uv: new Float32Array(b.uv) } : {}) };
+    out[k] = { pos: new Float32Array(b.pos), nor: new Float32Array(b.nor), col: albedoOf(new Float32Array(b.col)), idx: n > 65535 ? new Uint32Array(b.idx) : new Uint16Array(b.idx), ...(b.uv ? { uv: new Float32Array(b.uv) } : {}) };
   }
   return out;
 }

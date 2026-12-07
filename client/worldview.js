@@ -9,12 +9,13 @@ import { mergeGeometries } from '/addons/utils/BufferGeometryUtils.js';
 import { Sky } from '/addons/objects/Sky.js';
 import { coverColor } from './mapview.js';
 import TREE_ATLAS from '/textures/trees.json' with { type: 'json' };
-import { makeTreeKit, treePick } from '/trees3d.js';
+import { makeTreeKit, treePick, foliageLight, CELLS } from '/trees3d.js';
 import { COVER } from '/shared/terrain.js';
 import { buildWreck, buildHomeVehicle } from '/ridemodels.js';
 import {
   CHUNK, TREE_FULL, SKY_TOP, SKY_HORIZON, COLORS, ROOF_COLORS, METAL_ROOFS, VEHICLE_COLORS, GROUND, hash, pick,
-  pushBox, pushRoof, pushFlatRoof, newBuf, paint as paintBox, wallColor, CHUNK_BUFS, isChunkBox, buildChunkBuffers,
+  pushBox, pushRoof, pushFlatRoof, newBuf, paint as paintBox, wallColor, CHUNK_BUFS, isChunkBox, buildChunkBuffers, albedoOf,
+  pushHomeRoof, SHACK_RISE, SHACK_EAVE,
 } from '/chunkgeo.js';
 export { SKY_TOP, SKY_HORIZON, pushBox, pushLadder, pushRoof, pushFlatRoof, pushStorefront, pushHouseDetail, pushFurniture } from '/chunkgeo.js';
 
@@ -90,7 +91,14 @@ export function toGeometry(buf) {
  * `land` is the coarse whole-map sampling from mapview.sampleLand (heights + land colours).
  * `farRange` is how far out buildings and trees are drawn as simple stand-ins.
  */
-const CLAY = [0.52, 0.34, 0.22];
+/**
+ * A ground colour, picked as it should look on a screen (0-1), as the share of light that ground gives
+ * back (which is what the lighting works with). Used as they were, the ground came out two or three
+ * times too bright: lawns the colour of straw, pale roads, and nothing for the sun to pick out.
+ */
+const albedo = (c) => [c[0] ** 2.2, c[1] ** 2.2, c[2] ** 2.2];
+const CLAY = albedo([0.52, 0.34, 0.22]);
+const SOIL = Object.fromEntries(Object.entries(GROUND).map(([k, c]) => [k, albedo(c)]));
 export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: far0 = 1500, mobile = false, land = null } = {}) {
   let viewRange = view0, farRange = far0;   // changeable while playing (the Graphics setting)
   const chunks = new Map();      // near: full detail
@@ -104,6 +112,19 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
     const k = key(Math.floor((r.minX + r.maxX) / 2 / CHUNK), Math.floor((r.minZ + r.maxZ) / 2 / CHUNK));
     if (!buildingsIn.has(k)) buildingsIn.set(k, []);
     buildingsIn.get(k).push(r);
+  }
+
+  // Claimable river shacks and fish camps are four plank walls in the map. They're drawn with a tin roof
+  // on (for drawing only, like the pitched roofs of the real buildings), so one reads as a shack and
+  // not a walled yard.
+  const homesIn = new Map(), homeRoofs = [];
+  for (const h of map.houses || []) {
+    if (h.kind !== 'shack' && h.kind !== 'boathouse') continue;
+    const wall = map.grid.rect(h.x - 7, h.z - 7, h.x + 7, h.z + 7, [], true).find((q) => q.houseId === h.id && q.type === 'plankwall');
+    if (!wall) continue;
+    const k = key(Math.floor(h.x / CHUNK), Math.floor(h.z / CHUNK)), roof = { id: h.id, minX: h.x - 6, minZ: h.z - 6, maxX: h.x + 6, maxZ: h.z + 6, top: (wall.y0 || 0) + wall.h };
+    if (!homesIn.has(k)) homesIn.set(k, []);
+    homesIn.get(k).push(roof); homeRoofs.push(roof);
   }
 
   const texturedMat = new THREE.MeshStandardMaterial({ map: windowTexture(), vertexColors: true, roughness: 0.9 });
@@ -147,21 +168,25 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
   // roof's own colour.
   // Roofs, laid in world space down the slopes in the roof's own colour: asphalt shingles on houses and
   // shops, corrugated metal on barns, sheds and warehouses (as on most of rural Florida's).
-  const roofOf = (name, scale, avg, extra) => {
+  // Seen from below a roof is the room's ceiling, in `under`: boards painted off-white under shingles,
+  // bare galvanised sheet under metal. (Drawn as the top is, a red roof gave a red ceiling, grainy with
+  // the shingles' grit; and the ribs of a metal one, seen flat-on from across a store, broke up into noise.)
+  const roofOf = (name, scale, avg, extra, under) => {
     const tex = wallTex(name, 1);
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, ...extra });
     m.onBeforeCompile = (sh) => {
       sh.uniforms.uRoof = { value: tex };
-      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vRoofP;').replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvRoofP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D uRoof;\nvarying vec3 vRoofP;')
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vRoofP;\nvarying vec3 vRoofN;').replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvRoofP = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvRoofN = mat3(modelMatrix) * objectNormal;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D uRoof;\nvarying vec3 vRoofP;\nvarying vec3 vRoofN;')
         .replace('#include <color_fragment>', `#include <color_fragment>
-  { vec3 t = texture2D(uRoof, vRoofP.xz / ${scale.toFixed(2)}).rgb; float tl = dot(t, vec3(0.3, 0.59, 0.11)) / ${avg.toFixed(4)}; diffuseColor.rgb *= mix(1.0, tl, 0.85); }`);
+  { vec3 t = texture2D(uRoof, vRoofP.xz / ${scale.toFixed(2)}).rgb; float tl = dot(t, vec3(0.3, 0.59, 0.11)) / ${avg.toFixed(4)}; diffuseColor.rgb *= mix(1.0, tl, 0.85); }
+  if (vRoofN.y * sign(dot(vRoofN, cameraPosition - vRoofP)) < -0.2) diffuseColor.rgb = vec3(${under});   // the side you see faces down: a sloped roof from inside, or the bottom of a flat slab`);
     };
     m.customProgramCacheKey = () => `roof:${name}`;
     return m;
   };
-  const roofMat = roofOf('metal', 1.8, 0.18, { roughness: 0.6, metalness: 0.25 });
-  const shingleMat = roofOf('shingles', 3.2, 0.1062, { roughness: 0.92, metalness: 0 });
+  const roofMat = roofOf('metal', 1.8, 0.18, { roughness: 0.6, metalness: 0.25 }, '0.8, 0.81, 0.82');   // (bare sheet; lighter than it reads, as a quarter of it is taken as metal)
+  const shingleMat = roofOf('shingles', 3.2, 0.1062, { roughness: 0.92, metalness: 0 }, '0.8, 0.79, 0.75');
   const trunkGeo = new THREE.CylinderGeometry(0.22, 0.34, 1, 9);
   trunkGeo.translate(0, 0.5, 0);
   // Crowns: a broadleaf is a few overlapping rounded clumps; a pine is three stacked tiers. Unit-sized,
@@ -215,7 +240,9 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
   };
   const photoMat = new THREE.MeshStandardMaterial({ map: treeTex, alphaTest: 0.42, roughness: 1, metalness: 0, alphaToCoverage: true });
   photoMat.onBeforeCompile = atlasUv;
-  const photoFarMat = new THREE.MeshLambertMaterial({ map: treeTex, alphaTest: 0.42 });
+  // (The pictures are pale grey-green, and a card is lit as flat ground is, all of it in the sun: left
+  // as they were, the far woods stood out pale and speckled behind the near, darker, 3D trees.)
+  const photoFarMat = new THREE.MeshLambertMaterial({ map: treeTex, alphaTest: 0.42, color: new THREE.Color(0.36, 0.47, 0.24) });
   photoFarMat.onBeforeCompile = atlasUv;
   const photoDepth = new THREE.MeshDepthMaterial({ map: treeTex, alphaTest: 0.42, depthPacking: THREE.RGBADepthPacking });
   photoDepth.onBeforeCompile = atlasUv;
@@ -238,32 +265,48 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
   const cardQ = new THREE.Quaternion(), cardS = new THREE.Vector3(), cardP = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
   const cardMatrix = (m, x, y, z, w, h, yaw) => m.compose(cardP.set(x, y, z), cardQ.setFromAxisAngle(UP, yaw), cardS.set(w, h, w));
   // Water: small waves rolling across it (worked out per pixel from where it is and the time), and the
-  // sky showing in it more the flatter you look across it, like the real thing.
+  // sky showing in it more the flatter you look across it, like the real thing: from the bank you look
+  // down into green river water, and out across it the surface is all sky, with the sun glittering on
+  // the ripples. The same water is drawn near and far (so the river has no line across it where the
+  // near ground ends); far off the ripples blur into a smooth sheen.
   const waterTime = { value: 0 };
-  const waterMat = new THREE.MeshStandardMaterial({ color: 0x22566e, transparent: true, opacity: 0.86, roughness: 0.08, metalness: 0.05, side: THREE.DoubleSide });   // (both sides: seen from below when you dive)
-  waterMat.onBeforeCompile = (sh) => {
-    sh.uniforms.uTime = waterTime;
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWaterP;')
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWaterP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+  // The sky the water shows (at the horizon and overhead): set through the day by daynight.js.
+  const waterSky = { horizon: { value: new THREE.Color(SKY_HORIZON) }, zenith: { value: new THREE.Color(SKY_TOP) } };
+  const makeWater = () => {
+    const m = new THREE.MeshStandardMaterial({ color: 0x1d4c4e, transparent: true, roughness: 0.1, metalness: 0, envMapIntensity: 0, side: THREE.DoubleSide });   // (both sides: seen from below when you dive)
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = waterTime; sh.uniforms.uSkyH = waterSky.horizon; sh.uniforms.uSkyZ = waterSky.zenith;
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWaterP;')
+        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWaterP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
 uniform float uTime;
+uniform vec3 uSkyH, uSkyZ;
 varying vec3 vWaterP;
 vec2 dzWave(vec2 p, vec2 dir, float k, float sp, float a) { float ph = dot(p, dir) * k + uTime * sp; return dir * cos(ph) * a * k; }`)
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 { vec2 q = vWaterP.xz;
+  float calm = 1.0 / (1.0 + length(vViewPosition) * 0.014);
   vec2 g = dzWave(q, normalize(vec2(1.0, 0.35)), 0.55, 1.6, 0.05) + dzWave(q, normalize(vec2(-0.4, 1.0)), 0.9, 2.1, 0.03)
-         + dzWave(q, normalize(vec2(0.7, -0.7)), 1.7, 2.9, 0.015) + dzWave(q, normalize(vec2(-1.0, -0.2)), 3.1, 3.7, 0.008);
-  vec3 nW = normalize(vec3(-g.x, 1.0, -g.y));
+         + (dzWave(q, normalize(vec2(0.7, -0.7)), 1.7, 2.9, 0.015) + dzWave(q, normalize(vec2(-1.0, -0.2)), 3.1, 3.7, 0.008)) * calm;
+  vec3 nW = normalize(vec3(-g.x * calm, 1.0, -g.y * calm));
   normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz); }`)
-      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-{ float fres = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 4.0);
-  totalEmissiveRadiance += vec3(0.55, 0.68, 0.8) * fres * 0.75; }`);
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+{ vec3 toEye = normalize(vViewPosition);
+  float ndv = clamp(dot(normal, toEye), 0.0, 1.0), fres = 0.03 + 0.97 * pow(1.0 - ndv, 5.0);
+  float up = clamp(dot(reflect(-toEye, normal), (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz), 0.0, 1.0);
+  totalEmissiveRadiance += mix(uSkyH, uSkyZ, pow(up, 0.55)) * (fres * 0.88);   // the sky, in the water
+  diffuseColor.rgb *= 1.0 - fres;                                              // (what isn't thrown back goes into the water)
+  diffuseColor.a = mix(0.78, 1.0, pow(1.0 - ndv, 2.0)); }`);                   // straight down you see the bottom; across it, only the surface
+    };
+    return m;
   };
+  const waterMat = makeWater();
   const waterGeo = new THREE.PlaneGeometry(CHUNK, CHUNK);
   waterGeo.rotateX(-Math.PI / 2);
   // The ground: smooth shading, and fine colour variation worked out per pixel from where it is (patches
   // of lighter and darker grass, soil showing through) so it reads as ground, not flat-coloured tiles.
   const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  const shadeAt = { value: new THREE.Vector2(50, 70) };   // where drawn shadows end (the woods floor is shaded past there: see the shader)
   // Photo-scanned ground (Poly Haven, CC0; client/textures/pbr): grass, forest floor, leaf litter and
   // sand, with their normal maps, laid in world space and blended by what the land really is there
   // (each corner of the ground mesh says how much of each, from the land cover). The land's own colour
@@ -276,7 +319,7 @@ vec2 dzWave(vec2 p, vec2 dir, float k, float sp, float a) { float ph = dot(p, di
   const GTEX = { grass: pbr('grass'), forest: pbr('forest'), leaves: pbr('leaves'), sand: pbr('sand'), trail: pbr('trail') };
   const GROUND_N = mobile ? null : { grass: pbr('grass_n', false), forest: pbr('forest_n', false), sand: pbr('sand_n', false), trail: pbr('trail_n', false) };
   terrainMat.onBeforeCompile = (sh) => {
-    sh.uniforms.uGrass = { value: grassTex };
+    sh.uniforms.uGrass = { value: grassTex }; sh.uniforms.uShadeAt = shadeAt;
     for (const [k, t] of Object.entries(GTEX)) sh.uniforms[`uG_${k}`] = { value: t };
     if (GROUND_N) for (const [k, t] of Object.entries(GROUND_N)) sh.uniforms[`uN_${k}`] = { value: t };
     if (GROUND_N) sh.defines = { ...(sh.defines || {}), DZ_GROUND_NORMALS: '' };
@@ -284,6 +327,7 @@ vec2 dzWave(vec2 p, vec2 dir, float k, float sp, float a) { float ph = dot(p, di
       .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldP = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvMat = aMat;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
 uniform sampler2D uGrass, uG_grass, uG_forest, uG_leaves, uG_sand, uG_trail;
+uniform vec2 uShadeAt;
 #ifdef DZ_GROUND_NORMALS
 uniform sampler2D uN_grass, uN_forest, uN_sand, uN_trail;
 #endif
@@ -314,11 +358,16 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
   if (w.y > 0.02) photo += texture2D(uG_sand, qb).rgb * w.y;
   if (w.z > 0.02) photo += texture2D(uG_trail, qa).rgb * w.z;
   if (w.w > 0.02) photo += mix(texture2D(uG_grass, qa).rgb, texture2D(uGrass, qb * 1.1).rgb * vec3(0.95, 0.9, 0.75), 0.5) * w.w;
-  // Each photo's average brightness (not this pixel's), so the photo's own light and dark detail stays.
-  float pl = dot(w, vec4(mix(0.244, 0.142, leafy), 0.182, 0.235, 0.12)), gl = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
-  // The photo, at this ground's brightness, with a third of the map's colour mixed in.
-  vec3 real = photo * (gl / pl) * mix(vec3(1.0), diffuseColor.rgb / max(gl, 1e-3) * 0.33, 0.35);
-  diffuseColor.rgb = mix(real, diffuseColor.rgb, 0.18) * (0.88 + big * 0.24);
+  // The ground's colour is the map's (a pasture green, the woods floor straw-brown, each field its
+  // crop); the photo gives it its detail. So each photo is taken against its own average colour (not
+  // this pixel's): what's left is its light and dark and its flecks of other colours. (The grass photo
+  // on its own is dry and yellow: laid on as it was, every lawn in the county looked like straw.)
+  vec3 pa = mix(vec3(0.291, 0.249, 0.119), vec3(0.235, 0.15, 0.049), leafy) * w.x + vec3(0.228, 0.174, 0.11) * w.y + vec3(0.299, 0.224, 0.152) * w.z + vec3(0.16, 0.151, 0.027) * w.w;
+  float gl = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11)), pl = dot(pa, vec3(0.3, 0.59, 0.11));
+  vec3 real = mix(diffuseColor.rgb * min(photo / pa, vec3(4.0)), photo * (gl / pl), 0.2);
+  diffuseColor.rgb = real * (0.86 + big * 0.28);
+  // Past where shadows are drawn, the woods floor is still under its trees: shaded as they'd shade it.
+  diffuseColor.rgb *= 1.0 - 0.5 * w.x * smoothstep(uShadeAt.x, uShadeAt.y, length(vViewPosition));
 #ifdef DZ_GROUND_NORMALS
   vec3 nw = vec3(0.0);
   if (w.x > 0.02) nw += texture2D(uN_forest, qa).rgb * w.x;
@@ -375,11 +424,13 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
 
   // ------------------------------------------------------------------ the far scene
   const far = new THREE.Scene();
-  far.fog = new THREE.Fog(SKY_HORIZON, 4000, 70000);   // only a trace of haze where the land meets the sky
-  far.add(new THREE.HemisphereLight(0xdfe8f0, 0x3a3530, 0.85));
-  const farSun = new THREE.DirectionalLight(0xfff1dc, 2.0);
+  far.fog = new THREE.FogExp2(SKY_HORIZON, 1 / 5200);   // the same light haze as the near world (client/daynight.js sets both)
+  const farHemi = new THREE.HemisphereLight(0xb0caf0, 0x574d3c, 0.9);
+  far.add(farHemi);
+  const farSun = new THREE.DirectionalLight(0xfff0d8, 3.0);
   farSun.position.set(62, 46, 38);
   far.add(farSun);
+  far.userData.lights = { sun: farSun, hemi: farHemi };   // (driven by the clock with the near world's: client/daynight.js)
   const farMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   const farRoofMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
   const farCrownMat = new THREE.MeshLambertMaterial({ color: 0x2f5129 });
@@ -390,10 +441,15 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
   sky.scale.setScalar(60000);
   sky.renderOrder = -10;
   sky.material.fog = false;
-  // The scattering model is tuned for a darker exposure than the game's: scale it to sit with the land.
-  // Capped below the glow threshold (client/post.js): the bright sky round the sun covers a quarter of the
-  // screen, and left uncapped its glow washed the whole view white whenever you faced it.
-  sky.material.fragmentShader = sky.material.fragmentShader.replace('gl_FragColor = vec4( texColor, 1.0 );', 'gl_FragColor = vec4( min( texColor * 0.55, vec3( 1.9 ) ), 1.0 );');
+  // The scattering model is tuned for a darker exposure than the game's: scale it to sit with the land
+  // (x), and hold back its glare (y): the sky round the sun covers a quarter of the screen, and left
+  // alone it washed the whole view white whenever you faced it. Squeezed in brightness only, so it
+  // stays blue right up to the sun; the sun's own disc (far brighter) still shines and glows. (z: richness.)
+  sky.material.uniforms.uSkyLook = { value: new THREE.Vector3(0.5, 0.75, 1.2) };
+  sky.material.fragmentShader = sky.material.fragmentShader.replace('uniform float time;', 'uniform float time;\nuniform vec3 uSkyLook;').replace('gl_FragColor = vec4( texColor, 1.0 );', `vec3 skyC = max( texColor, 0.0 ) * uSkyLook.x;
+			float skyL = dot( skyC, vec3( 0.2126, 0.7152, 0.0722 ) );
+			skyC = max( mix( vec3( skyL ), skyC, uSkyLook.z ), 0.0 ) / ( 1.0 + min( skyL, 6.0 ) * uSkyLook.y );
+			gl_FragColor = vec4( min( skyC, vec3( 8.0 ) ), 1.0 );`);
   Object.assign(sky.material.uniforms.turbidity, { value: 3.2 });
   Object.assign(sky.material.uniforms.rayleigh, { value: 1.35 });
   Object.assign(sky.material.uniforms.mieCoefficient, { value: 0.004 });
@@ -401,8 +457,9 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
   sky.material.uniforms.sunPosition.value.set(62, 46, 38).normalize();
   far.add(sky);
   // Water for the whole map (the near chunks carry their own).
-  const farWater = new THREE.Mesh(new THREE.PlaneGeometry(map.size + 2000, map.size + 2000), new THREE.MeshLambertMaterial({ color: 0x2f6b8a, transparent: true, opacity: 0.9 }));
+  const farWater = new THREE.Mesh(new THREE.PlaneGeometry(map.size + 2000, map.size + 2000), makeWater());
   farWater.rotation.x = -Math.PI / 2;
+  sky.userData.water = waterSky;
   far.add(farWater);
   // The whole county's ground, from the coarse land samples.
   if (land) {
@@ -410,8 +467,8 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const k = j * n + i, h = land.h[k];
       pos[k * 3] = -map.half + i * land.step; pos[k * 3 + 1] = Math.max(h, -8); pos[k * 3 + 2] = -map.half + j * land.step;
-      const wet = h < 0;
-      col[k * 3] = wet ? GROUND.mud[0] : land.rgb[k * 3] / 255; col[k * 3 + 1] = wet ? GROUND.mud[1] : land.rgb[k * 3 + 1] / 255; col[k * 3 + 2] = wet ? GROUND.mud[2] : land.rgb[k * 3 + 2] / 255;
+      const c = h < 0 ? SOIL.mud : albedo([land.rgb[k * 3] / 255, land.rgb[k * 3 + 1] / 255, land.rgb[k * 3 + 2] / 255]);
+      col[k * 3] = c[0]; col[k * 3 + 1] = c[1]; col[k * 3 + 2] = c[2];
     }
     let q = 0;
     for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) {
@@ -426,25 +483,25 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
     far.add(new THREE.Mesh(g, farMat));
   }
 
-  /** Ground colour from biome, height and roads/towns. */
+  /** The ground's colour (as the light it gives back: see `albedo`) from biome, height and towns. */
   function groundColor(x, z, h) {
-    for (const t of map.towns) { const r = t.rect; if (t.paved !== false && x > r.minX && x < r.maxX && z > r.minZ && z < r.maxZ) return GROUND.town; }
+    for (const t of map.towns) { const r = t.rect; if (t.paved !== false && x > r.minX && x < r.maxX && z > r.minZ && z < r.maxZ) return SOIL.town; }
     // (Roads aren't tinted into the ground any more: the ground has a point only every 8 m, so a
     // tint smeared each road two or three times its width. Roads are their own surface on top.)
-    if (h < -0.3) return GROUND.mud;
+    if (h < -0.3) return SOIL.mud;
     const b = terrain.biome(x, z);
-    if (h < 0.7 && b.sea < 0.5) return GROUND.sand;
+    if (h < 0.7 && b.sea < 0.5) return SOIL.sand;
     const c = [0, 0, 0];
     for (const k of ['plains', 'forest', 'desert', 'mountain']) for (let i = 0; i < 3; i++) c[i] += GROUND[k][i] * b[k];
     for (let i = 0; i < 3; i++) c[i] += GROUND.swamp[i] * b.sea;
     const cc = coverColor(terrain, x, z);   // the real woods, fields, pasture and lawns
     if (cc) for (let i = 0; i < 3; i++) c[i] = cc[i] / 255 * 0.85 + c[i] * 0.15;
-    return c;
+    return albedo(c);
   }
   // Roads are their own surface laid on the ground, so they stay crisp (the ground mesh has a point
   // only every 8 m, which smeared a 6 m road into the grass). Asphalt with a yellow centre line on
   // main roads, a double line on state routes, brown on dirt tracks.
-  const STRIP_COL = { turf: [0.5, 0.6, 0.31], paint: [0.94, 0.94, 0.9] };
+  const STRIP_COL = { turf: [0.42, 0.52, 0.26], paint: [0.94, 0.94, 0.9] };
   const RAIL_COL = { bed: [0.45, 0.42, 0.38], tie: [0.3, 0.22, 0.16], steel: [0.62, 0.6, 0.58] };
   const ROAD_COL = { asphalt: [0.27, 0.28, 0.3], route: [0.25, 0.26, 0.28], dirt: [0.55, 0.45, 0.31], line: [0.92, 0.74, 0.2], edge: [0.85, 0.85, 0.82] };
   const roadMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
@@ -458,13 +515,19 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D uAsph, uTrail;\n#ifdef DZ_ROAD_NORMALS\nuniform sampler2D uAsphN;\n#endif\nvarying vec3 vRoadP;\nfloat dzPaint = 0.0;')
       .replace('#include <color_fragment>', `#include <color_fragment>
   { vec2 q = vRoadP.xz / 3.5;
-    float vl = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
-    float dirt = smoothstep(0.08, 0.16, diffuseColor.r - diffuseColor.b);
-    dzPaint = smoothstep(0.42, 0.55, vl) * (1.0 - dirt);
+    vec3 vc = diffuseColor.rgb;   // which surface, by its colour: grey is asphalt, warm is dirt (or sleepers, turf), bright is paint
+    float vl = dot(vc, vec3(0.3, 0.59, 0.11));
+    float warm = smoothstep(0.08, 0.16, vc.r - vc.b);
+    dzPaint = smoothstep(0.42, 0.55, vl) * max(1.0 - warm, smoothstep(0.65, 0.8, vc.r));   // (white lines, and yellow ones)
+    float dirt = warm * (1.0 - dzPaint);
     vec3 a = texture2D(uAsph, q).rgb, t = texture2D(uTrail, q * 1.2).rgb;
-    vec3 surf = mix(a * (vl / 0.08), t * (vl / 0.23), dirt);
+    a = mix(vec3(dot(a, vec3(0.3, 0.59, 0.11))), a, 0.35) * vec3(1.03, 1.0, 0.95);   // (the photo is a warm brown-grey: a road is nearer plain grey)
+    // The photos near their own brightness (worn asphalt gives back about a seventh of the light on it:
+    // it was drawn three times that, a pale road with nothing dark about it), lighter or darker by the
+    // surface's colour; dirt and turf take some of that colour too.
+    vec3 surf = mix(a * (vl / 0.08) * 0.5, t * (vl / 0.23) * 0.62 * mix(vec3(1.0), vc / max(vl, 1e-3), 0.5), dirt);
     float grain = dot(a, vec3(0.3, 0.59, 0.11)) / 0.08;
-    diffuseColor.rgb = mix(surf, diffuseColor.rgb * mix(1.0, grain, 0.25), dzPaint); }`)
+    diffuseColor.rgb = mix(surf, vc * vc * mix(1.0, grain, 0.25), dzPaint); }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 #ifdef DZ_ROAD_NORMALS
   { vec3 n = texture2D(uAsphN, vRoadP.xz / 3.5).rgb * 2.0 - 1.0;
@@ -644,7 +707,7 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
     const mats = {
       deck: new THREE.MeshStandardMaterial({ color: 0x9b9d9f, roughness: 0.9 }),
       old: new THREE.MeshStandardMaterial({ color: 0x84878a, roughness: 0.95 }),
-      parapet: new THREE.MeshStandardMaterial({ color: 0xc6c7c4, roughness: 0.85 }),
+      parapet: new THREE.MeshStandardMaterial({ color: 0xb6b7b3, roughness: 0.85 }),
       pier: new THREE.MeshStandardMaterial({ color: 0x8e908f, roughness: 0.95 }),
       steel: new THREE.MeshStandardMaterial({ color: 0x5f6d63, roughness: 0.6, metalness: 0.4 }),
     };
@@ -731,38 +794,50 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
   // Each drawn tree's place in its chunk's instanced meshes, so one can be cut to a stump (or regrow) in place.
   const treeSlots = new WeakMap(), tm = new THREE.Matrix4();
   // Brush: saw palmetto, the fan-leaved scrub under the pines all over North Florida. One clump of
-  // fronds (each a stem and a pleated fan) made once; every bush in a chunk is an instance of it,
-  // turned, sized to its box and tinted a little differently.
+  // leaves, each a stalk with a round fan at its end, folded a little down its middle as the real ones
+  // are (the fan's picture is on the plant sheet: tools/build_plants.py). Made once; every bush in a
+  // chunk is an instance of it, turned, sized to its box and tinted a little differently. Drawn with the
+  // trees' leaf material, so it's lit, shadowed and stirred by the wind the same way.
+  const PALM_JOINT = 0.44;   // where the stalk meets the fan, up the picture
   const palmettoGeo = (() => {
-    const pos = [], col = [], rnd = (() => { let s = 7; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
-    const FRONDS = 8, RIBS = 10;
-    for (let f = 0; f < FRONDS; f++) {
-      const az = (f / FRONDS) * Math.PI * 2 + rnd() * 0.5, el = 0.45 + rnd() * 0.65, len = 0.45 + rnd() * 0.3;
-      const ox = Math.cos(az), oz = Math.sin(az), ce = Math.cos(el), se = Math.sin(el);
-      const tip = [ox * ce * len, se * len, oz * ce * len];
-      // the stem: a thin blade from the ground to the fan
-      const sw = 0.025;
-      pos.push(-oz * sw, 0, ox * sw, oz * sw, 0, -ox * sw, ...tip);
-      for (let k = 0; k < 3; k++) col.push(0.12, 0.1, 0.04);   // (linear colours: a dull tan stem)
-      // the fan, opening outward and up from the stem's end: ribs fanned through ~200 degrees
-      const v = [ox * Math.cos(el + 0.35), Math.sin(el + 0.35), oz * Math.cos(el + 0.35)], u = [-oz, 0, ox], n = [v[1] * u[2] - v[2] * u[1], v[2] * u[0] - v[0] * u[2], v[0] * u[1] - v[1] * u[0]];
-      const R = 0.42 + rnd() * 0.18, ribs = [];
-      for (let i = 0; i <= RIBS; i++) {
-        const t = -1.75 + (3.5 * i) / RIBS, c = Math.cos(t), sn = Math.sin(t), pleat = (i % 2 ? 1 : -1) * 0.035, droop = -0.12 * sn * sn;
-        ribs.push([tip[0] + (v[0] * c + u[0] * sn) * R + n[0] * pleat, tip[1] + (v[1] * c + u[1] * sn) * R + n[1] * pleat + droop, tip[2] + (v[2] * c + u[2] * sn) * R + n[2] * pleat]);
+    const pos = [], nor = [], uv = [], col = [], idx = [], rnd = (() => { let s = 7; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
+    const u0 = (CELLS - 1) / CELLS, um = u0 + 0.5 / CELLS, OUTER = 7, INNER = 3, FOLD = 0.24;
+    const put = (p, n, t, c) => { pos.push(...p); nor.push(...n); uv.push(...t); col.push(...c); return pos.length / 3 - 1; };
+    for (let f = 0; f < OUTER + INNER; f++) {
+      const young = f >= OUTER;   // a few new leaves standing up in the middle
+      const az = (young ? (f - OUTER) / INNER : f / OUTER) * Math.PI * 2 + rnd() * 0.7, el = young ? 1.0 + rnd() * 0.3 : 0.38 + rnd() * 0.5, len = (young ? 0.5 : 0.4) + rnd() * 0.3;
+      const ox = Math.cos(az), oz = Math.sin(az);
+      const J = [ox * Math.cos(el) * len, Math.sin(el) * len, oz * Math.cos(el) * len];   // the end of the stalk
+      // The fan's plane: `v` up its middle (on from the stalk, tipped up a little more), `u` across it,
+      // `n` its face (up, and in toward the middle of the bush).
+      const tilt = Math.min(1.42, el + 0.2 + rnd() * 0.4), ct = Math.cos(tilt), st = Math.sin(tilt);
+      const v = [ox * ct, st, oz * ct], u = [-oz, 0, ox], n = [-ox * st, ct, -oz * st];
+      const S = (young ? 0.62 : 0.74) + rnd() * 0.26, a = S / 2 * Math.cos(FOLD), b = S / 2 * Math.sin(FOLD);
+      const k = (young ? 1.06 : 0.86) + rnd() * 0.14, c1 = [k, k * (young ? 1.05 : 1), k * (young ? 0.9 : 1)], c0 = c1.map((q) => q * 0.8);   // (the low side of a fan sits in the bush's own shade)
+      const at = (e, w, h) => [J[0] + v[0] * e + u[0] * w + n[0] * h, J[1] + v[1] * e + u[1] * w + n[1] * h, J[2] + v[2] * e + u[2] * w + n[2] * h];
+      for (const side of [-1, 1]) {   // the two halves, folded up along the middle
+        const nn = [n[0] * Math.cos(FOLD) - u[0] * side * Math.sin(FOLD), n[1] * Math.cos(FOLD), n[2] * Math.cos(FOLD) - u[2] * side * Math.sin(FOLD)];
+        const o = put(at(-PALM_JOINT * S, 0, 0), nn, [um, 0], c0);
+        put(at(-PALM_JOINT * S, side * a, b), nn, [side < 0 ? u0 : 1, 0], c0);
+        put(at((1 - PALM_JOINT) * S, side * a, b), nn, [side < 0 ? u0 : 1, 1], c1);
+        put(at((1 - PALM_JOINT) * S, 0, 0), nn, [um, 1], c1);
+        if (side < 0) idx.push(o, o + 2, o + 1, o, o + 3, o + 2); else idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
       }
-      for (let i = 0; i < RIBS; i++) {
-        pos.push(...tip, ...ribs[i], ...ribs[i + 1]);
-        col.push(0.034, 0.065, 0.022, 0.13, 0.2, 0.07, 0.13, 0.2, 0.07);   // darker at the heart, a lighter silvery green at the tips (#34482a -> #657a45, linear)
-      }
+      // The stalk: a thin blade from the ground to the fan (its colour read from the solid heart of the fan).
+      const sw = 0.022, sc = [k * 0.95, k * 0.9, k * 0.55], st0 = [um, PALM_JOINT + 0.05];
+      const o = put([ox * 0.04 - oz * sw, 0, oz * 0.04 + ox * sw], n, st0, sc);
+      put([ox * 0.04 + oz * sw, 0, oz * 0.04 - ox * sw], n, st0, sc); put(J, n, st0, sc);
+      idx.push(o, o + 1, o + 2);
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    g.computeVertexNormals();
+    g.setIndex(idx);
+    g.computeBoundingSphere();
     return g;
   })();
-  const palmettoMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide });
   shared.add(palmettoGeo);   // (one for every chunk: never freed with a chunk)
   const rockGeo = new THREE.DodecahedronGeometry(0.62, 0), rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, flatShading: true });
   function setTreeMatrix(t) {
@@ -781,16 +856,17 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
       tm.makeScale(0, 0, 0).setPosition(x, y, z);
     } else {
       tm.makeScale(0, 0, 0).setPosition(x, y, z); trunks.setMatrixAt(ti, tm);
-      tm.compose(cardP.set(x, y + 0.15, z), cardQ.setFromAxisAngle(UP, yaw), cardS.set(sx, h, sx));
+      tm.compose(cardP.set(x, y - 0.25, z), cardQ.setFromAxisAngle(UP, yaw), cardS.set(sx, h, sx));   // (its foot a little in the ground, so none stands on air on a slope)
     }
     for (const m of parts) { m.setMatrixAt(i, tm); m.instanceMatrix.needsUpdate = true; }
     trunks.instanceMatrix.needsUpdate = true;
   }
   // ---------------------------------------------------------------- grass around you
-  // Tufts of real grass (photo scans, Poly Haven grass_medium_01, CC0: tools/build_foliage.py), two
-  // crossed pictures each, fixed in the world (each 1 m square of grassy ground gets its own few, always
-  // the same), laid out again as you move. Only on grass: not roads, towns, sand, water, the woods floor
-  // or inside anything. They sway in a breeze. How many depends on the graphics setting (none on Low).
+  // Tufts of grass (four kinds on one sheet, drawn by tools/build_plants.py), two crossed pictures each,
+  // fixed in the world (each 1 m square of grassy ground gets its own few, always the same), laid out
+  // again as you move. Only on grass: not roads, towns, sand, water, the woods floor or inside anything.
+  // Each takes its colour from the ground it stands on, so a lawn is one green and not dark tufts on
+  // pale ground. They sway in a breeze. How many depends on the graphics setting (none on Low).
   const GRASS_R = 30, TUFTS_PER_BLADE = 0.55;   // (the setting counts blades; a tuft is a clump of them)
   const GRASS_FAR = mobile ? 45 : 85, OUTER_K = 0.4;   // the thinner outer ring: out to here, this share of the density
   const bladeGeo = (() => {
@@ -809,11 +885,13 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
     g.setIndex(idx);
     return g;
   })();
-  const tuftTex = new THREE.TextureLoader().load('/textures/grasstuft.png');
+  const tuftTex = new THREE.TextureLoader().load('/textures/grasstuft.webp');
   tuftTex.colorSpace = THREE.SRGBColorSpace; tuftTex.anisotropy = mobile ? 2 : 4;
-  const grassMat = new THREE.MeshStandardMaterial({ map: tuftTex, alphaTest: 0.5, roughness: 1, side: THREE.DoubleSide });
+  const TUFT_RGB = [0.078, 0.132, 0.025];   // the sheet's average colour (build_plants.py prints it), for matching tufts to the ground
+  const grassMat = new THREE.MeshStandardMaterial({ map: tuftTex, alphaTest: 0.3, alphaToCoverage: true, roughness: 1, side: THREE.DoubleSide });
   grassMat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = waterTime;
+    foliageLight(sh, [tuftTex, 1024, 1024], 0.16);
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying float vBlade;\nattribute float aCell;')
       .replace('#include <uv_vertex>', '#include <uv_vertex>\n#ifdef USE_MAP\n  vMapUv = vMapUv * 0.5 + vec2(mod(aCell, 2.0) * 0.5, aCell < 1.5 ? 0.5 : 0.0);\n#endif')   // (one of the four tufts)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -823,28 +901,35 @@ vBlade = position.y;
   float bend = position.y * position.y;
   transformed.x += sway * bend * 0.22; transformed.z += sway * bend * 0.12; }`);
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vBlade;')
-      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= mix(0.72, 1.06, vBlade);')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= mix(0.78, 1.1, vBlade);')
       // Lit as the ground is (from above), whichever side of the blade you see: no black backs.
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);');
   };
-  let grassMesh = null, grassDensity = 0, grassAt = null, grassThisFrame = false, chunkBuiltLast = false;
-  const tint = new THREE.Color(), tm2 = new THREE.Matrix4(), q2 = new THREE.Quaternion(), e2 = new THREE.Euler(), s2 = new THREE.Vector3(), p2 = new THREE.Vector3();
+  // A fresh layout is worked out a few rows a frame (into `stage`) and shown when it's whole: done all
+  // at once it was several milliseconds on a good computer and far more on a slow one, a stutter every
+  // few steps you ran.
+  let grassMesh = null, grassDensity = 0, grassAt = null, grassJob = null, stage = null, missing = 0;
+  const tm2 = new THREE.Matrix4(), q2 = new THREE.Quaternion(), e2 = new THREE.Euler(), s2 = new THREE.Vector3(), p2 = new THREE.Vector3();
+  const tint = new THREE.Color();
   const ghash = (i, j, k) => { let h = Math.imul(i, 73856093) ^ Math.imul(j, 19349663) ^ Math.imul(k, 83492791); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
   function setGrass(density) {
     grassDensity = density;
     if (grassMesh) { scene.remove(grassMesh); grassMesh.dispose(); grassMesh = null; }
-    grassAt = null;
+    grassAt = null; grassJob = null; stage = null;
     if (!density) return;
     const cap = Math.ceil(Math.PI * (GRASS_R * GRASS_R + (GRASS_FAR * GRASS_FAR - GRASS_R * GRASS_R) * OUTER_K) * density * TUFTS_PER_BLADE * 1.05) + 64;
     grassMesh = new THREE.InstancedMesh(bladeGeo.clone(), grassMat, cap);
     grassMesh.geometry.setAttribute('aCell', new THREE.InstancedBufferAttribute(new Float32Array(cap), 1));
+    grassMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3).fill(1), 3);
+    stage = { m: new Float32Array(cap * 16), c: new Float32Array(cap * 3), cell: new Float32Array(cap) };
     grassMesh.count = 0;
     grassMesh.frustumCulled = false;
     grassMesh.receiveShadow = !mobile;
     scene.add(grassMesh);
   }
   let pavedAt = null;   // parking lots and sidewalks (client/towns.js): no grass on them
-  function layGrass(px, pz) {
+  /** Start a fresh layout of the grass round (px, pz): first, where it can't grow. */
+  function startGrass(px, pz) {
     const cx = Math.round(px), cz = Math.round(pz), N = GRASS_FAR * 2 + 1;
     // What blades can't grow in: buildings and solid things (trees are fine), roads.
     const blocked = new Uint8Array(N * N);
@@ -860,13 +945,16 @@ vBlade = position.y;
     const roads = map.roadsNear(cx, cz, GRASS_FAR + 12);
     // (Each road's box first, so most cells skip the distance sums: this runs for every grass cell.)
     const rb = roads.map((r) => { const w = (r.width || 8) / 2 + 0.6; return [Math.min(r.x1, r.x2) - w, Math.min(r.z1, r.z2) - w, Math.max(r.x1, r.x2) + w, Math.max(r.z1, r.z2) + w]; });
+    grassJob = { px, pz, cx, cz, N, blocked, roads, rb, colorAt: new Map(), j: -GRASS_FAR, n: 0 };
+  }
+  /** Carry the layout on for about `ms` milliseconds; when the last row is placed, put it on show. */
+  function stepGrass(ms) {
+    const J = grassJob, { cx, cz, N, blocked, roads, rb, colorAt } = J, cap = grassMesh.instanceMatrix.count, until = performance.now() + ms;
     const onRoad = (x, z) => roads.some((r, i) => { const b = rb[i]; if (x < b[0] || z < b[1] || x > b[2] || z > b[3]) return false; const dx = r.x2 - r.x1, dz = r.z2 - r.z1, l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - r.x1) * dx + (z - r.z1) * dz) / l2)); return Math.hypot(r.x1 + dx * t - x, r.z1 + dz * t - z) < (r.width || 8) / 2 + 0.4; });
-    const colorAt = new Map();
-    let n = 0;
-    const cap = grassMesh.instanceMatrix.count;
+    let n = J.n, j = J.j;
     // Close by, every 1 m square; farther out (to GRASS_FAR) every 2 m, fewer but bigger clumps, so the
     // field doesn't stop a few steps ahead of you.
-    for (let j = -GRASS_FAR; j <= GRASS_FAR && n < cap; j++) for (let i = -GRASS_FAR; i <= GRASS_FAR && n < cap; i++) {
+    for (; j <= GRASS_FAR && n < cap && performance.now() < until; j++) for (let i = -GRASS_FAR; i <= GRASS_FAR && n < cap; i++) {
       const d2 = i * i + j * j;
       if (d2 > GRASS_FAR * GRASS_FAR) continue;
       const outer = d2 > GRASS_R * GRASS_R, cell = outer ? 2 : 1, big = outer ? 1.45 : 1;
@@ -875,12 +963,12 @@ vBlade = position.y;
       const gx = cx + i, gz = cz + j;
       const td = grassDensity * TUFTS_PER_BLADE * (outer ? 4 * OUTER_K : 1), kmax = Math.floor(td) + (ghash(gx, gz, 99) < td % 1 ? 1 : 0);
       if (!kmax) continue;
-      const ck = `${gx >> 2},${gz >> 2}`;   // ground colour, sampled every 4 m
+      const ck = (gx >> 2) * 65536 + (gz >> 2);   // ground colour, sampled every 4 m
       let c = colorAt.get(ck);
       if (c === undefined) {
         const h0 = terrain.drawn(gx, gz);
         const gc = h0 < 0.8 ? null : groundColor(gx, gz, h0);
-        c = gc && gc[1] > gc[0] * 1.08 && gc[1] > gc[2] * 1.25 ? gc : null;   // green ground only
+        c = gc && gc[1] > gc[0] * 1.19 && gc[1] > gc[2] * 1.63 ? gc : null;   // green ground only
         colorAt.set(ck, c);
       }
       if (!c || onRoad(gx + 0.5, gz + 0.5) || pavedAt?.(gx + 0.5, gz + 0.5)) continue;
@@ -889,20 +977,21 @@ vBlade = position.y;
         const x = gx + ghash(gx, gz, k * 3 + 1) * cell, z = gz + ghash(gx, gz, k * 3 + 2) * cell, r = ghash(gx, gz, k * 3 + 3);
         const hgt = (0.34 + r * 0.38) * big, wid = (0.75 + ghash(gz, gx, k + 7) * 0.5) * big;
         e2.set((r - 0.5) * 0.12, r * 6.283, (ghash(gz, gx, k) - 0.5) * 0.12);
-        tm2.compose(p2.set(x, meshHeight(x, z) - 0.03, z), q2.setFromEuler(e2), s2.set(wid, hgt, wid));
-        grassMesh.setMatrixAt(n, tm2);
-        grassMesh.geometry.attributes.aCell.array[n] = Math.floor(ghash(gx, gz, k * 3 + 5) * 4);
-        // The photo has its own green: lean it a little toward this ground's colour (drier, greener).
-        const l = Math.max(0.05, c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11), v = 1.05 + r * 0.25;
-        grassMesh.setColorAt(n, tint.setRGB(v * (0.65 + 0.35 * c[0] / l), v * (0.65 + 0.35 * c[1] / l), v * (0.65 + 0.35 * c[2] / l)));
+        tm2.compose(p2.set(x, meshHeight(x, z) - 0.03, z), q2.setFromEuler(e2), s2.set(wid, hgt, wid)).toArray(stage.m, n * 16);
+        stage.cell[n] = Math.floor(ghash(gx, gz, k * 3 + 5) * 4);
+        // The colour of the ground it grows from (with a little of the picture's own green), some tufts lighter, some darker.
+        const v = 0.78 + r * 0.26;
+        stage.c[n * 3] = v * (0.25 + 0.75 * c[0] / TUFT_RGB[0]); stage.c[n * 3 + 1] = v * (0.25 + 0.75 * c[1] / TUFT_RGB[1]); stage.c[n * 3 + 2] = v * (0.25 + 0.75 * c[2] / TUFT_RGB[2]);
         n++;
       }
     }
+    J.j = j; J.n = n;
+    if (j <= GRASS_FAR && n < cap) return;   // more to do: carried on next frame
+    const put = (attr, from, size) => { if (!n) return; attr.array.set(from.subarray(0, n * size)); attr.clearUpdateRanges(); attr.addUpdateRange(0, n * size); attr.needsUpdate = true; };
+    put(grassMesh.instanceMatrix, stage.m, 16); put(grassMesh.instanceColor, stage.c, 3); put(grassMesh.geometry.attributes.aCell, stage.cell, 1);
     grassMesh.count = n;
-    grassMesh.geometry.attributes.aCell.needsUpdate = true;
-    grassMesh.instanceMatrix.needsUpdate = true;
-    if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
-    grassAt = { x: px, z: pz };
+    grassAt = { x: J.px, z: J.pz };
+    grassJob = null;
   }
   /**
    * What a chunk's buildings need, for chunkgeo.buildChunkBuffers (run in the worker, or here): its own
@@ -925,7 +1014,7 @@ vBlade = position.y;
       }
       return front ? { ...r, front } : r;
     });
-    return { req: { boxes, bldgs, ownHouse: ownHouseId }, apart };
+    return { req: { boxes, bldgs, homes: homesIn.get(key(cx, cz)) || [], ownHouse: ownHouseId }, apart };
   }
   /** A chunk, built all at once on this thread (the first few, or with no worker). */
   function buildChunk(cx, cz) {
@@ -1019,7 +1108,7 @@ vBlade = position.y;
     };
     const palms = pre.palms || [], nPalm = palms.length / 5;
     if (brush.length || nPalm) {
-      const im = new THREE.InstancedMesh(palmettoGeo, palmettoMat, brush.length + nPalm), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), sc = new THREE.Vector3();
+      const im = new THREE.InstancedMesh(palmettoGeo, kit.leafMat, brush.length + nPalm), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), sc = new THREE.Vector3();
       brush.forEach((b, i) => {   // brush the map stands up as solid (scrub boxes)
         const x = (b.minX + b.maxX) / 2, z = (b.minZ + b.maxZ) / 2, w = (b.maxX - b.minX) * 0.62, h = b.h * 0.85, k = 0.85 + ((b.id * 7) % 6) * 0.05;
         q.setFromAxisAngle(up, (b.id * 2.399) % (Math.PI * 2));
@@ -1033,13 +1122,14 @@ vBlade = position.y;
         im.setColorAt(i, tint.setRGB(k, k * (0.95 + (yaw % 0.1)), k * 0.88));
       }
       im.castShadow = !mobile; im.receiveShadow = true;
+      im.customDepthMaterial = kit.leafDepth; im.userData.noAO = true;
       im.computeBoundingSphere();
       group.add(im);
     }
     // Rocks you can mine: chunky stones, one batch per chunk, so a mined-out one can crumble in place.
     if (rocks.length) {
       const im = new THREE.InstancedMesh(rockGeo, rockMat, rocks.length);
-      rocks.forEach((r, i) => { im.setColorAt(i, new THREE.Color(...(r.type === 'boulder' ? COLORS.boulder : COLORS.rock))); treeSlots.set(r, { rock: im, i, x: (r.minX + r.maxX) / 2, y: r.y0 || 0, z: (r.minZ + r.maxZ) / 2, w: r.maxX - r.minX, d: r.maxZ - r.minZ, h: r.h }); setTreeMatrix(r); });
+      rocks.forEach((r, i) => { im.setColorAt(i, tint.setRGB(...(r.type === 'boulder' ? COLORS.boulder : COLORS.rock), THREE.SRGBColorSpace)); treeSlots.set(r, { rock: im, i, x: (r.minX + r.maxX) / 2, y: r.y0 || 0, z: (r.minZ + r.maxZ) / 2, w: r.maxX - r.minX, d: r.maxZ - r.minZ, h: r.h }); setTreeMatrix(r); });
       im.castShadow = true; im.receiveShadow = true;
       group.add(im);
     }
@@ -1049,7 +1139,7 @@ vBlade = position.y;
     // Abandoned cars by the road, and the RVs, buses, box trucks and houseboats people live in.
     for (const b of rigs) {
       const w = b.maxX - b.minX, d = b.maxZ - b.minZ, alongX = w > d, len = Math.max(w, d), wid = Math.min(w, d);
-      const m = b.type === 'car' ? buildWreck(b.id) : buildHomeVehicle(b.vtype, len, wid, Math.max(1.5, b.h - 0.3), new THREE.Color(...(VEHICLE_COLORS[b.vtype] || COLORS.cover)).getHex());
+      const m = b.type === 'car' ? buildWreck(b.id) : buildHomeVehicle(b.vtype, len, wid, Math.max(1.5, b.h - 0.3), tint.setRGB(...(VEHICLE_COLORS[b.vtype] || COLORS.cover), THREE.SRGBColorSpace).getHex());
       m.position.set((b.minX + b.maxX) / 2, b.vtype === 'houseboat' ? -0.4 : (b.y0 ?? terrain.drawn((b.minX + b.maxX) / 2, (b.minZ + b.maxZ) / 2)) + (b.type === 'car' ? 0 : 0.3), (b.minZ + b.maxZ) / 2);
       // Homes face away from their door (it's at the far end of the box); wrecks lie either way.
       m.rotation.y = b.type === 'vehiclebody' ? (alongX ? -Math.PI / 2 : Math.PI) : (alongX ? Math.PI / 2 : 0) + (b.id % 2 ? Math.PI : 0);
@@ -1101,6 +1191,7 @@ vBlade = position.y;
       else if (r.type === 'warehouse') pushRoof(roof, r, pick(METAL_ROOFS, r.look ?? r.bldg), wallColor(r), true);
       else if (r.type === 'building' || r.type === 'civic') pushFlatRoof(boxes, r, wallColor(r));
     }
+    for (const h of homesIn.get(key(cx, cz)) || []) pushHomeRoof(roof, h);
     const T = map.natureTileSize, trees = [], pines = [];
     for (let tx = Math.floor((x0 + map.half) / T); tx <= Math.floor((x0 + CHUNK + map.half) / T); tx++) {
       for (let tz = Math.floor((z0 + map.half) / T); tz <= Math.floor((z0 + CHUNK + map.half) / T); tz++) {
@@ -1109,6 +1200,7 @@ vBlade = position.y;
     }
     if (!boxes.idx.length && !roof.idx.length && !trees.length && !pines.length) return null;
     const group = new THREE.Group();
+    albedoOf(boxes.col); albedoOf(roof.col);   // (the same colours as the full-detail walls and roofs they stand in for)
     if (boxes.idx.length) group.add(new THREE.Mesh(toGeometry(boxes), farMat));
     if (roof.idx.length) group.add(new THREE.Mesh(toGeometry(roof), farRoofMat));
     const m = new THREE.Matrix4();
@@ -1175,7 +1267,7 @@ vBlade = position.y;
     /** The sky dome (its sun and clouds follow the day and the weather). */
     sky,
     /** Where the ground is paved (a test (x, z) => bool): grass is kept off it. */
-    setPaved(fn) { pavedAt = fn; grassAt = null; },
+    setPaved(fn) { pavedAt = fn; grassAt = null; grassJob = null; },
     /** A tree cut down to a stump, or grown back. */
     setFelled(t) { setTreeMatrix(t); },
     setOwnHouse(id) {
@@ -1200,12 +1292,16 @@ vBlade = position.y;
       if (grassMesh) {
         const fast = speed > 9;
         grassMesh.visible = !fast;
-        if (!fast && (!grassAt || Math.hypot(px - grassAt.x, pz - grassAt.z) > 6) && !chunkBuiltLast) { layGrass(px, pz); grassThisFrame = true; }
+        if (fast) grassJob = null;
+        else {
+          if (!grassJob && (!grassAt || Math.hypot(px - grassAt.x, pz - grassAt.z) > 6)) startGrass(px, pz);
+          if (grassJob) stepGrass(grassAt ? (mobile ? 2 : 3) : 10);   // (the first, with nothing on show yet, in bigger bites)
+        }
       }
       const want = new Set();
       let built = 0;
       const t0 = performance.now();
-      // One heavy job a frame: new ground or a fresh layout of grass, never both (each is several ms).
+      // One heavy job a frame (each is several ms).
       // The buildings of new ground are laid out in the background (chunkworker.js); here a finished one
       // is only wrapped up with its ground and trees, one a frame. The first few are built at once, so
       // you never arrive to an empty world, and so is everything if there's no worker.
@@ -1213,7 +1309,7 @@ vBlade = position.y;
       for (const [, cx, cz] of order) want.add(key(cx, cz));
       for (const [k, job] of ready) {
         if (!want.has(k) || job.gen !== chunkGen || chunks.has(k)) { ready.delete(k); continue; }
-        if (built >= (grassThisFrame ? 0 : 1)) break;
+        if (built >= 1) break;
         // Two frames each: its ground and roads in one, its buildings and trees in the next.
         if (!job.pre) { job.pre = groundOf(job.cx, job.cz); built++; continue; }
         ready.delete(k);
@@ -1228,7 +1324,7 @@ vBlade = position.y;
         // ground under your feet if it's somehow missing; the rest come from the worker.
         const sync = !worker || (empty && built < 4) || k === hereK;
         if (sync) {
-          if (built >= (empty || k === hereK ? 9 : grassThisFrame ? 0 : 1)) continue;
+          if (built >= (empty || k === hereK ? 9 : 1)) continue;
           const g = buildChunk(cx, cz);
           chunks.set(k, g); prime(g); built++;
           continue;
@@ -1236,8 +1332,10 @@ vBlade = position.y;
         if (pending.size >= 2) break;   // nearest first: a couple in hand at a time keeps the order right as you move
         requestChunk(cx, cz);
       }
-      chunkBuiltLast = built > 0 && chunks.size >= 4; grassThisFrame = false;
+
       for (const [k, g] of chunks) if (!want.has(k)) { dispose(g); chunks.delete(k); }
+      missing = 0;
+      for (const k of want) if (!chunks.has(k)) missing++;
       // Trees: the full build in chunks close by, the light one further off; and a breeze in the leaves.
       kit.tick(waterTime.value);
       for (const g of chunks.values()) {
@@ -1262,10 +1360,23 @@ vBlade = position.y;
       }
       for (const [k, g] of farChunks) if (!wantFar.has(k)) { if (g) dispose(g, far); farChunks.delete(k); }
     },
+    /** How high a shack's tin roof is over a point (0 where there's none): the camera is kept under it. */
+    roofOver(x, z) {
+      for (const h of homeRoofs) {
+        if (x < h.minX || x > h.maxX || z < h.minZ || z > h.maxZ) continue;
+        const half = (h.maxZ - h.minZ) / 2 + SHACK_EAVE;   // (the ridge runs along x, over the middle)
+        return h.top + SHACK_RISE * (1 - Math.abs(z - (h.minZ + h.maxZ) / 2) / half);
+      }
+      return 0;
+    },
+    /** How much of the ground around you is still to come (0 once it's all in and the grass is laid). */
+    busy() { return missing + (grassJob ? 1 : 0); },
     /** Graphics setting: how far full detail and the far stand-ins reach. Chunks outside go next frame. */
     setRanges(view, farR) { viewRange = view; farRange = farR; },
     /** Graphics setting: grass blades per square metre around you (0 = none). */
     setGrass(d) { if (d !== grassDensity) setGrass(d); },
+    /** Graphics setting: how far from you shadows are drawn, in metres (0 = none). */
+    setShadowReach(r) { shadeAt.value.set(r * 0.65, Math.max(1, r * 0.95)); },
     get chunkCount() { return chunks.size; },
     get farChunkCount() { return farChunks.size; },
   };

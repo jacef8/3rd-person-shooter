@@ -1157,3 +1157,24 @@ body.lowhp #hud::before { content: ''; position: fixed; inset: 0; pointer-events
 #annexStatus b { color: var(--ink); }
 #annexStatus .ok { color: #7dff9a; font-weight: 700; }
 #annexStatus .no { color: var(--ink-2); }
+
+/* ==== The top-left corner, as one column: what's going on (events, jobs, the site you're at) right in
+   the corner, the intro card under it when there is one, and the fight feed's lines coming and going
+   below. (They were separate boxes at fixed heights: the events were parked 140 px down to leave room
+   for a feed that is nearly always empty, so they floated part-way down the screen for no reason.)
+   Phones keep their own tighter layout: the column makes no box there. ==== */
+#topleft { position: absolute; top: 12px; left: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
+body:not(.touchui) #topleft > * { position: static; }
+@media (max-height: 520px) { #topleft { top: 6px; left: calc(8px + env(safe-area-inset-left)); } }
+body.touchui #topleft { display: contents; }
+/* What you can do here, and the bar for a held action, beside your character instead of on top of
+   them. The camera keeps you left of the middle of the screen (dead centre with a wall at your right
+   shoulder), so the column starts a little right of the middle and long lines wrap before they reach
+   what's on the right. On a computer it is at shoulder height. On a phone it stays low, above the gun
+   strip (the middle of the right side is the thumb's, for turning), and stops short of the buttons up
+   the right edge; held upright, it sits above those buttons instead. */
+#act { position: absolute; left: calc(50% + min(10vh, 13vw)); top: calc(50% + max(64px, 8vh)); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; max-width: min(max(200px, min(420px, calc(50vw - 10vh - 228px))), calc(50vw - min(10vh, 13vw) - 8px)); pointer-events: none; }
+#act > #prompt { position: static; transform: none; min-width: 0; max-width: none; white-space: normal; text-align: left; line-height: 1.35; }
+#act > #hackbar { position: static; transform: none; max-width: 100%; box-sizing: border-box; }
+body.touchui #act { top: auto; bottom: calc(76px + env(safe-area-inset-bottom)); flex-direction: column-reverse; gap: 6px; max-width: max(130px, min(420px, calc(50vw - min(10vh, 13vw) - 128px - env(safe-area-inset-right)))); }
+@media (orientation: portrait) { body.touchui #act { bottom: calc(250px + env(safe-area-inset-bottom)); max-width: calc(37vw - 8px - env(safe-area-inset-right)); } }

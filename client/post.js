@@ -36,14 +36,36 @@ class CleanGTAOPass extends GTAOPass {
   }
 }
 
+/**
+ * The grade, as shader code: what's done to the finished picture (after tone mapping) so it has punch.
+ *   contrast    an S-curve about middle grey: darker darks and brighter lights, black and white left alone
+ *   saturation  richer colour, more for the dull colours than the already-vivid ones
+ *   tone        cool shade and warm light (the two colours of a sunny day), instead of one tint over all
+ * `c`, `s` and `t` are shader expressions (numbers, or the names of uniforms); `fn` names the function
+ * (the plain render's copy sits in the tone mapping code every shader carries, this pass's own included:
+ * the two need different names).
+ */
+export const gradeGLSL = (fn, c, s, t) => `vec3 ${fn}( vec3 col ) {
+  col = clamp( col, 0.0, 1.0 );
+  col = mix( col, col * col * ( 3.0 - 2.0 * col ), ${c} );
+  float l = dot( col, vec3( 0.2126, 0.7152, 0.0722 ) );
+  float chroma = max( col.r, max( col.g, col.b ) ) - min( col.r, min( col.g, col.b ) );
+  col = mix( vec3( l ), col, 1.0 + ${s} * ( 1.0 - chroma ) );
+  col += mix( vec3( -0.012, 0.0, 0.02 ), vec3( 0.02, 0.008, -0.02 ), smoothstep( 0.15, 0.75, l ) ) * ${t};
+  return clamp( col, 0.0, 1.0 );
+}`;
+/** The grade's settings (one place: the post-processing pass and the plain render both use them). */
+export const GRADE = { contrast: 0.38, saturation: 0.3, tone: 1.0 };
+
 // The last pass, drawn to the screen at its full resolution: when the world was drawn smaller than
 // the screen (the graphics setting's pixel budget), it's sharpened as it's scaled up (AMD's
 // contrast-adaptive sharpening: edges and texture detail come back without halos), then graded.
 const GradeShader = {
-  uniforms: { tDiffuse: { value: null }, contrast: { value: 1.1 }, saturation: { value: 1.08 }, warmth: { value: 0.025 }, vignette: { value: 0.22 }, sharpen: { value: 0 }, texel: { value: new THREE.Vector2(1, 1) } },
+  uniforms: { tDiffuse: { value: null }, contrast: { value: GRADE.contrast }, saturation: { value: GRADE.saturation }, warmth: { value: GRADE.tone }, vignette: { value: 0.2 }, sharpen: { value: 0 }, texel: { value: new THREE.Vector2(1, 1) } },
   vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
   fragmentShader: `
     uniform sampler2D tDiffuse; uniform float contrast, saturation, warmth, vignette, sharpen; uniform vec2 texel; varying vec2 vUv;
+    ${gradeGLSL('dzGradePass', 'contrast', 'saturation', 'warmth')}
     void main() {
       vec4 c = texture2D(tDiffuse, vUv);
       vec3 col = c.rgb;
@@ -55,10 +77,7 @@ const GradeShader = {
         vec3 wt = amp * (-1.0 / mix(8.0, 5.0, sharpen));
         col = clamp((col + (n + s + e + w) * wt) / (1.0 + 4.0 * wt), 0.0, 1.0);
       }
-      col = (col - 0.5) * contrast + 0.5;                                  // a little more punch
-      float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(l), col, saturation);                                 // a little richer
-      col += vec3(warmth, warmth * 0.35, -warmth);                         // Florida afternoon, not overcast blue
+      col = dzGradePass(col);
       vec2 d = vUv - 0.5; col *= 1.0 - vignette * smoothstep(0.35, 0.85, length(d * vec2(1.25, 1.0)));
       gl_FragColor = vec4(clamp(col, 0.0, 1.0), c.a);
     }`,
@@ -108,6 +127,8 @@ export function createPost(renderer, scene, camera, draw) {
     /** off (Low), medium (no AO), high, ultra. */
     setQuality(q) { if (q !== mode) { mode = q; build(q); } },
     get on() { return !!composer; },
+    /** The grade pass's settings (contrast, saturation, warmth, vignette), for tuning. */
+    get grade() { return grade?.uniforms; },
     setSize() {
       if (!composer) return;
       inner();
