@@ -122,7 +122,7 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
     if (h.kind !== 'shack' && h.kind !== 'boathouse') continue;
     const wall = map.grid.rect(h.x - 7, h.z - 7, h.x + 7, h.z + 7, [], true).find((q) => q.houseId === h.id && q.type === 'plankwall');
     if (!wall) continue;
-    const k = key(Math.floor(h.x / CHUNK), Math.floor(h.z / CHUNK)), roof = { id: h.id, minX: h.x - 6, minZ: h.z - 6, maxX: h.x + 6, maxZ: h.z + 6, top: (wall.y0 || 0) + wall.h };
+    const k = key(Math.floor(h.x / CHUNK), Math.floor(h.z / CHUNK)), roof = { id: h.id, minX: h.x - 6, minZ: h.z - 6, maxX: h.x + 6, maxZ: h.z + 6, top: (wall.y0 || 0) + wall.h, rise: SHACK_RISE };   // (rise: how far the roof goes on above the walls)
     if (!homesIn.has(k)) homesIn.set(k, []);
     homesIn.get(k).push(roof); homeRoofs.push(roof);
   }
@@ -1389,6 +1389,8 @@ vBlade = position.y;
       }
       return 0;
     },
+    /** The shack whose roof is over a point (its walls: minX..maxZ, top, rise), or null. */
+    roofAt(x, z) { return homeRoofs.find((h) => x >= h.minX && x <= h.maxX && z >= h.minZ && z <= h.maxZ) || null; },
     /** How much of the ground around you is still to come (0 once it's all in and the grass is laid). */
     busy() { return missing + (grassJob ? 1 : 0); },
     /** Graphics setting: how far full detail and the far stand-ins reach. Chunks outside go next frame. */

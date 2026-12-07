@@ -17,6 +17,7 @@ import { createVoice } from '/voice.js';
 import { withCounty } from '/shared/county.js';
 import { withEdits } from '/shared/edits.js';
 import { createEnvironment, worldClock, clockLabel, LOOK } from '/daynight.js';
+import { installRoomLight, roomShape, setRoom } from '/roomlight.js';
 import { createPost, gradeGLSL, GRADE } from '/post.js';
 import { OUTFITS as LOOK_OUTFITS, DYES, cleanLook } from '/shared/looks.js';
 import { Sky as EnvSky } from '/addons/objects/Sky.js';
@@ -192,6 +193,9 @@ function drawWorld() {
 }
 const hemi = new THREE.HemisphereLight(0xdfe8f0, 0x3a3530, 0.85);
 scene.add(hemi);
+// A room's own light, which stops at its walls (client/roomlight.js; set each frame, below).
+const roomProbe = installRoomLight(), roomSky = new THREE.Color(), roomFloor = new THREE.Color();
+if (roomProbe) scene.add(roomProbe); else console.warn('room light: three.js lighting code has changed; rooms go without their own light');
 const sun = new THREE.DirectionalLight(0xfff1dc, 2.0);
 sun.castShadow = true;
 sun.shadow.mapSize.set(MOBILE ? 1024 : 2048, MOBILE ? 1024 : 2048);
@@ -6630,23 +6634,29 @@ function frame(now) {
     // with the day (none at night: the sky model has no moon).
     // Indoors (the camera inside a building, below its roof) the sky can't light the room: fade it.
     const cx = camera.position.x, cz = camera.position.z;
-    const roofed = state.view.roofOver(cx, cz) > camera.position.y || state.map.buildings.some((q) => cx > q.minX && cx < q.maxX && cz > q.minZ && cz < q.maxZ && camera.position.y < q.top && insideBuilding(q, cx, cz, 0.1));
+    const under = (state.view.roofOver(cx, cz) > camera.position.y && state.view.roofAt(cx, cz)) || state.map.buildings.find((q) => cx > q.minX && cx < q.maxX && cz > q.minZ && cz < q.maxZ && camera.position.y < q.top && insideBuilding(q, cx, cz, 0.1)) || null;
+    const roofed = !!under;
+    if (under && under !== state.roomOf) { state.roomOf = under; state.room = roomShape(under, under.rise || 0); }   // (kept on the way out, while its light fades)
     state.skyIn = (state.skyIn ?? 1) + ((roofed ? 0.25 : 1) - (state.skyIn ?? 1)) * Math.min(1, dt * 4);
-    // Under a roof. Eyes adjust as they do at night: the picture is developed a little brighter, so the
-    // daylight outside the doorway glares, as it really does. And the room has its own light, the day's
-    // (or the moon's) bounced round it off walls and floor: a good deal of it, nearer white than the sky's
-    // blue, and coming up from below nearly as much as down. (The sky's light can't be let in to do
-    // this: it has no walls in it, and it turned a white room blue from every side, floor included.)
+    // Under a roof by day, eyes adjust as they do at night: the picture is developed a little brighter,
+    // so the daylight outside the doorway glares, as it really does. (Not at night: there is no bright
+    // outdoors to adjust from, and the moonlit yard would brighten every time you stepped indoors.)
     const inK = (1 - state.skyIn) / 0.75, nightK = state.env.state.night;
-    renderer.toneMappingExposure *= 1 + LOOK.indoors * inK;
-    hemi.intensity *= 1 + (LOOK.roomFill - 1 - nightK) * inK;
-    const room = LOOK.room * inK * (1 - nightK);
-    if (room > 0.001) { hemi.color.lerp(ROOM_LIGHT, room); hemi.groundColor.lerp(ROOM_BOUNCE, room); }
-    // (By night the same, in a dim grey: the night sky's deep blue, turned up to fill a room, painted pale
-    // walls electric blue over a black floor and ceiling.)
-    if (inK * nightK > 0.001) { hemi.color.lerp(ROOM_NIGHT, inK * nightK); hemi.groundColor.lerp(ROOM_NIGHT_BOUNCE, inK * nightK); }
+    renderer.toneMappingExposure *= 1 + LOOK.indoors * inK * (1 - nightK);
     scene.environmentIntensity = LOOK.env * state.skyIn * state.skyIn * (1 - state.env.state.night) * (1 - Math.min(0.6, state.env.state.fog * 40));   // (the sky model is bright: it holds the sun too. Squared: a sixteenth of it reaches into a room, where it turned white walls blue)
     hemi.intensity *= scene.environment ? 0.8 + 0.2 * state.env.state.night : 1;
+    // And the room has its own light in place of the sky's: the day's (or the moon's) bounced round it
+    // off walls and floor. A good deal of it, nearer white than the sky's blue, and coming up from below
+    // nearly as much as down. (The sky's light can't be let in to do this: it turned a white room blue
+    // from every side, floor included.) By night the same in a dim grey: the night sky's deep blue,
+    // turned up to fill a room, painted pale walls electric blue over a black floor and ceiling.
+    // It stops at the room's walls: the land outside the doorway keeps the light it has.
+    if (roomProbe) {
+      const fill = hemi.intensity * (LOOK.roomFill - nightK) * (1 + LOOK.indoors * nightK);   // (by night the room's light carries what the brighter picture does by day)
+      roomSky.copy(hemi.color).lerp(ROOM_LIGHT, LOOK.room * (1 - nightK)).lerp(ROOM_NIGHT, nightK).multiplyScalar(fill);
+      roomFloor.copy(hemi.groundColor).lerp(ROOM_BOUNCE, LOOK.room * (1 - nightK)).lerp(ROOM_NIGHT_BOUNCE, nightK).multiplyScalar(fill);
+      setRoom(roomProbe, state.room, camera.position, inK > 0.004 ? inK : 0, roomSky, roomFloor);
+    }
     updateLanterns(now);
     if (now - (state.clockShown || 0) > 1000) { state.clockShown = now; $('whereClock').textContent = clockLabel(state.env.state.clock); }
   }
