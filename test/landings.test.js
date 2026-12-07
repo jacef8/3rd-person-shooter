@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import WebSocket from 'ws';
-import { generateMap, moveWithCollision, platformTop, standAt, rampTop, blocksAt, orientedBox, PLAYER_RADIUS, STEP_UP } from '../shared/world.js';
+import { generateMap, moveWithCollision, platformTop, standAt, rampTop, blocksAt, orientedBox, boxOverlapsBox, PLAYER_RADIUS, STEP_UP } from '../shared/world.js';
 import { parseElevation, parseLandcover } from '../shared/terrain.js';
 import { withCounty } from '../shared/county.js';
 import { floats } from '../shared/boats.js';
@@ -231,4 +231,23 @@ test('set down on a pier you stand on its boards, and everyone else sees you the
   a.send({ t: 'dev', x: home.x + 4, z: home.z });
   const ashore = await until(() => { const p = b.snap?.players?.find((v) => v.name === 'Deckhand'); return p && Math.hypot(p.x - home.x - 4, p.z - home.z) < 1.5 && p; });
   assert.equal(ashore.y, undefined, 'on plain ground no height is sent');
+});
+
+test('two boxes overlap by their own walls, turned or not: not by the area round them', () => {
+  const sq = { minX: 0, minZ: 0, maxX: 2, maxZ: 2 };
+  assert.ok(boxOverlapsBox(sq, { minX: 1.5, minZ: 1.5, maxX: 3, maxZ: 3 }) && boxOverlapsBox({ minX: 1.5, minZ: 1.5, maxX: 3, maxZ: 3 }, sq), 'square to the map: into each other');
+  assert.ok(!boxOverlapsBox(sq, { minX: 2, minZ: 0, maxX: 3, maxZ: 2 }), 'touching along a side is not overlapping');
+  assert.ok(!boxOverlapsBox(sq, { minX: 2.4, minZ: 0, maxX: 3, maxZ: 2 }) && boxOverlapsBox(sq, { minX: 2.4, minZ: 0, maxX: 3, maxZ: 2 }, -0.5), 'unless clear air between them is asked for');
+  assert.ok(boxOverlapsBox(sq, { minX: 1.9, minZ: 0, maxX: 3, maxZ: 2 }) && !boxOverlapsBox(sq, { minX: 1.9, minZ: 0, maxX: 3, maxZ: 2 }, 0.2), 'or a little way in is let pass');
+  // A long thin box at 45 degrees: the area round it takes in the square's corner, the box itself is well clear of it.
+  const wall = orientedBox(4, 4, 4, 0.15, Math.PI / 4);
+  const corner = { minX: 5.2, minZ: 1.6, maxX: 6.4, maxZ: 2.2 };
+  assert.ok(corner.maxX > wall.minX && corner.minX < wall.maxX && corner.maxZ > wall.minZ && corner.minZ < wall.maxZ, 'inside the area round the turned box');
+  assert.ok(!boxOverlapsBox(corner, wall) && !boxOverlapsBox(wall, corner), 'and not in the box');
+  const onIt = { minX: 3.4, minZ: 3.7, maxX: 4.6, maxZ: 4.3 };
+  assert.ok(boxOverlapsBox(onIt, wall) && boxOverlapsBox(wall, onIt), 'one standing across it is');
+  // Two turned boxes side by side, a hand's width apart, and then pushed together.
+  const a = orientedBox(0, 0, 2, 0.5, 0.6), n = [-Math.sin(0.6), Math.cos(0.6)];
+  assert.ok(!boxOverlapsBox(a, orientedBox(n[0] * 1.1, n[1] * 1.1, 2, 0.5, 0.6)) && boxOverlapsBox(a, orientedBox(n[0] * 0.9, n[1] * 0.9, 2, 0.5, 0.6)));
+  assert.ok(boxOverlapsBox(a, orientedBox(0.3, 0.2, 0.2, 0.2, 1.3)), 'a small one wholly inside a big one');
 });

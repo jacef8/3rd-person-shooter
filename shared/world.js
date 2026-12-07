@@ -1997,6 +1997,23 @@ export function circleOverlapsBox(x, z, r, b) {
   return dx * dx + dz * dz < r * r;
 }
 
+/**
+ * Do two boxes overlap on the ground? Either may be turned: measured by their own walls, not by the area
+ * round them. `slack`: how far into each other they must be to count (0: touching is not overlapping;
+ * below 0: that much clear air between them is wanted too).
+ */
+export function boxOverlapsBox(a, b, slack = 0) {
+  const own = (q) => (q.ang !== undefined ? [q.cx, q.cz, q.hw, q.hd, q.ca, q.sa] : [(q.minX + q.maxX) / 2, (q.minZ + q.maxZ) / 2, (q.maxX - q.minX) / 2, (q.maxZ - q.minZ) / 2, 1, 0]);
+  const A = own(a), B = own(b), dx = B[0] - A[0], dz = B[1] - A[1];
+  // Apart, if they are apart along the walls of either one.
+  for (const [ux, uz] of [[A[4], A[5]], [-A[5], A[4]], [B[4], B[5]], [-B[5], B[4]]]) {
+    const ra = A[2] * Math.abs(ux * A[4] + uz * A[5]) + A[3] * Math.abs(uz * A[4] - ux * A[5]);
+    const rb = B[2] * Math.abs(ux * B[4] + uz * B[5]) + B[3] * Math.abs(uz * B[4] - ux * B[5]);
+    if (Math.abs(dx * ux + dz * uz) >= ra + rb - slack) return false;
+  }
+  return true;
+}
+
 /** Does a box block a character standing at height y? (Overhead roofs/canopies and flat jetties don't.) */
 /** The surface height of a ramp box (stairs) at (x, z): level for `land` metres at the low end (you
  *  can step on from the side there, even with the stairs against a wall), then up by its rise. */

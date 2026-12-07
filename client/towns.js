@@ -12,6 +12,8 @@ import { COVER } from '/shared/terrain.js';
 import { buildWreck } from '/ridemodels.js';
 import { BOATS } from '/shared/boats.js';
 import { orientedBox } from '/shared/world.js';
+import { frameOf as recFrame, wallRuns } from '/geo.js';
+import { signBand, signBoards } from '/interior.js';
 
 const CELL = 160, RANGE = 420, CAR_SEE = 190;
 // Colours for well-known names (background, text, a stripe), else by kind of business.
@@ -47,25 +49,30 @@ const isGas = (cat, name) => /gas_station|fueling/.test(cat) || /chevron|exxon|\
 const wantsParking = (cat) => /store|grocery|market|restaurant|food|sandwich|gas|fuel|pharmacy|bank|hardware|auto|shop|discount|motel|cafe/i.test(cat);
 const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
 
+/** A name as its sign shows it: without what follows a dash ("Dollar General - Bristol"). */
+const signName = (name) => name.replace(/\s+-\s+.*$/, '');
 /**
  * A sign face (canvas texture) with the name fitted to it. Drawn in 1024 x 256 units onto a canvas
  * half that size: read from the street it looks the same, and each takes a quarter of the memory
  * (and of the time to send to the graphics chip) as a street of shops comes into view.
+ * (`aspect`: how many times wider than tall the board is, where it isn't the usual four: the long low
+ * board along the front of a public building. Its letters are then drawn in proportion, not stretched.)
  */
-function signTexture(name, st, sub = '') {
-  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+function signTexture(name, st, sub = '', aspect = 4) {
+  const W = 2 * Math.round(128 * Math.max(2, Math.min(16, aspect)));
+  const c = document.createElement('canvas'); c.width = W / 2; c.height = 128;
   const g = c.getContext('2d');
   g.scale(0.5, 0.5);
-  g.fillStyle = st.bg; g.fillRect(0, 0, 1024, 256);
-  if (st.stripe) { g.fillStyle = st.stripe; g.fillRect(0, 214, 1024, 42); }
-  g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 10; g.strokeRect(5, 5, 1014, 246);
+  g.fillStyle = st.bg; g.fillRect(0, 0, W, 256);
+  if (st.stripe) { g.fillStyle = st.stripe; g.fillRect(0, 214, W, 42); }
+  g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 10; g.strokeRect(5, 5, W - 10, 246);
   g.fillStyle = st.fg; g.textAlign = 'center'; g.textBaseline = 'middle';
-  const text = name.replace(/\s+-\s+.*$/, '').toUpperCase();
+  const text = signName(name).toUpperCase();
   let size = 150;
   g.font = `800 ${size}px Archivo, "Arial Black", sans-serif`;
-  while (g.measureText(text).width > 940 && size > 40) { size -= 6; g.font = `800 ${size}px Archivo, "Arial Black", sans-serif`; }
-  g.fillText(text, 512, sub ? 108 : 124, 960);
-  if (sub) { g.font = '700 48px Archivo, Arial, sans-serif'; g.fillText(sub, 512, 196, 960); }
+  while (g.measureText(text).width > W - 84 && size > 40) { size -= 6; g.font = `800 ${size}px Archivo, "Arial Black", sans-serif`; }
+  g.fillText(text, W / 2, sub ? 108 : 124, W - 64);
+  if (sub) { g.font = '700 48px Archivo, Arial, sans-serif'; g.fillText(sub, W / 2, 196, W - 64); }
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
   return tex;
 }
@@ -209,6 +216,49 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
   const roadClear = (x, z, gap) => { const n = nearestRoad(x, z, 30); return !n || n.d > (n.r.width || 8) / 2 + gap; };
   const inTown = (x, z) => (map.terrain.hasCover ? map.terrain.cover(x, z) === COVER.town : map.towns.some((t) => x > t.rect.minX && x < t.rect.maxX && z > t.rect.minZ && z < t.rect.maxZ));
 
+  /** The building a business is in: the nearest solid piece of one within reach of where it is on the map. */
+  const boxOf = (bz) => {
+    if (bz.bld !== undefined) return bz.bld;
+    let bld = null, bd = 32;
+    for (const b of map.grid.near(bz.x, bz.z, 40)) {
+      if (!isBuilding(b)) continue;
+      const f = frameOf(b), lx = (bz.x - f.cx) * f.ca + (bz.z - f.cz) * f.sa, lz = -(bz.x - f.cx) * f.sa + (bz.z - f.cz) * f.ca;
+      const d = Math.hypot(Math.max(0, Math.abs(lx) - f.hw), Math.max(0, Math.abs(lz) - f.hd));
+      if (d < bd) { bd = d; bld = b; }
+    }
+    return (bz.bld = bld);
+  };
+  // A public building (a courthouse, a library, a fire station) carries its name in a long low board along its
+  // front, in the band of wall its windows leave bare (interior.js signBand): never across them, as a shop's
+  // sign hung on it would be. Worked out once for the whole county, every name a building goes by side by
+  // side in the order of the names, so that it is the same whichever part of town is drawn first:
+  // bz.board = { x, z, y, w, h, nx, nz } (the middle of its foot, its size, which way it faces), null where
+  // that wall has no room for one (its name then stands on a post out front), false for a name the building
+  // already carries.
+  const civics = new Map();
+  for (const r of map.buildings) if (r.rects && r.real && r.type === 'civic') civics.set(r.bldg, r);
+  const civicOf = (b) => (b?.real && civics.get(b.bldg)) || null;
+  {
+    const names = new Map(), near = (x, z) => { for (const r of civics.values()) if (x > r.minX - 40 && x < r.maxX + 40 && z > r.minZ - 40 && z < r.maxZ + 40) return true; return false; };
+    for (const list of biz.values()) for (const bz of list) {
+      if (!near(bz.x, bz.z)) continue;
+      const b = boxOf(bz), r = b && !b.shop ? civicOf(b) : null;
+      if (!r) continue;
+      if (!names.has(r)) names.set(r, []);
+      if (names.get(r).some((q) => signName(q.name) === signName(bz.name))) bz.board = false; else names.get(r).push(bz);
+    }
+    for (const [r, list] of names) {
+      list.sort((p, q) => (p.name < q.name ? -1 : p.name > q.name ? 1 : 0));
+      const rf = recFrame(r), band = signBand(r, rf, wallRuns(rf.rects)), at = band && signBoards(band, list.map((q) => signName(q.name)));
+      const OUT = 0.14;   // (out past the stone band along the wall)
+      list.forEach((bz, i) => {
+        if (!band) { bz.board = null; return; }
+        const run = band.run, [x, z] = rf.W(run.nz ? at[i].u : run.at + run.nx * OUT, run.nz ? run.at + run.nz * OUT : at[i].u);
+        bz.board = { x, z, y: band.y, w: at[i].w, h: band.h, nx: run.nx * rf.ca - run.nz * rf.sa, nz: run.nx * rf.sa + run.nz * rf.ca };
+      });
+    }
+  }
+
   // The camps out in the woods (shared/world.js `locals`): each fire throws its light on the ground at night.
   const fires = new Map();
   for (const c of map.locals || []) { const k = `${Math.floor(c.x / CELL)},${Math.floor(c.z / CELL)}`; if (!fires.has(k)) fires.set(k, []); fires.get(k).push([c.x, c.z]); }
@@ -232,24 +282,19 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
     // ---- businesses: a sign on the building, facing the road (or on a post if it has no building)
     for (const bz of biz.get(`${cx},${cz}`) || []) {
       const st = styleOf(bz.name, bz.cat), gas = isGas(bz.cat, bz.name), seed = hash(bz.name);
-      let bld = null, bd = 32;
-      for (const b of map.grid.near(bz.x, bz.z, 40)) {
-        if (!isBuilding(b)) continue;
-        const f = frameOf(b), lx = (bz.x - f.cx) * f.ca + (bz.z - f.cz) * f.sa, lz = -(bz.x - f.cx) * f.sa + (bz.z - f.cz) * f.ca;
-        const d = Math.hypot(Math.max(0, Math.abs(lx) - f.hw), Math.max(0, Math.abs(lz) - f.hd));
-        if (d < bd) { bd = d; bld = b; }
-      }
+      const bld = boxOf(bz);
       if (bld?.shop) continue;   // Lamar's and the trading posts carry their own sign, nobody else's
       const road = nearestRoad(bz.x, bz.z, 150);
-      if (!bld) {
-        // A sign on a post by the road.
+      // A sign on a post, facing the road.
+      const postSign = (sx, sz) => {
         const tex = signTexture(bz.name, st); const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25 }); mats.push(m);
-        const sx = road ? bz.x + (road.x - bz.x) * 0.3 : bz.x, sz = road ? bz.z + (road.z - bz.z) * 0.3 : bz.z, y = ground(sx, sz);
+        const y = ground(sx, sz);
         const pole = detail(new THREE.Mesh(GEO.box, MAT.pole)); pole.scale.set(0.15, 4, 0.15); pole.position.set(sx, y + 2, sz);
         const s = detail(signBoard(m, true)); s.scale.set(3.2, 0.8, 0.15); s.position.set(sx, y + 4.2, sz);
         if (road) s.rotation.y = Math.atan2(road.x - sx, road.z - sz);
-        continue;
-      }
+      };
+      if (!bld) { postSign(road ? bz.x + (road.x - bz.x) * 0.3 : bz.x, road ? bz.z + (road.z - bz.z) * 0.3 : bz.z); continue; }   // (no building of its own: by the road)
+      const civic = civicOf(bld);
       const f = frameOf(bld), top = (bld.y0 || 0) + bld.h;
       // Which wall faces the road: the building's own axes, the one pointing most at it.
       const tx = road ? road.x - f.cx : 0, tz = road ? road.z - f.cz : 1;
@@ -259,13 +304,26 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
       const w = Math.max(2.4, Math.min(along * 2 * 0.8, 1.8 + bz.name.length * 0.32, 12));
       // Above the shop window and its awning (worldview.js pushStorefront: its top is 3.3 m up), under the roof line.
       const base = (bld.y0 || 0) + 3.4, hgt = Math.max(0.7, Math.min(1.7, w / 3.6, top - 0.15 - base));
-      const tex = signTexture(bz.name, st);
-      const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25 }); mats.push(m);
-      const sign = detail(signBoard(m, false));
-      sign.scale.set(w, hgt, 0.18);
-      const sy = base + hgt / 2;
-      sign.position.set(f.cx + nx * (out + 0.12), sy, f.cz + nz * (out + 0.12));
-      sign.rotation.y = Math.atan2(nx, nz);
+      if (civic) {
+        // A public building: its name along its front, in the wall its windows leave bare (on a post at the corner of its lot, where that wall has no room).
+        const at = bz.board;
+        if (at) {
+          const tex = signTexture(bz.name, st, '', at.w / at.h);
+          const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25 }); mats.push(m);
+          const sign = detail(signBoard(m, false));
+          sign.scale.set(at.w, at.h, 0.1);
+          sign.position.set(at.x, at.y + at.h / 2, at.z);
+          sign.rotation.y = Math.atan2(at.nx, at.nz);
+        } else if (at === null) postSign(f.cx + nx * (out + 5) + ux * (along + 2.5), f.cz + nz * (out + 5) + uz * (along + 2.5));
+      } else {
+        const tex = signTexture(bz.name, st);
+        const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25 }); mats.push(m);
+        const sign = detail(signBoard(m, false));
+        sign.scale.set(w, hgt, 0.18);
+        const sy = base + hgt / 2;
+        sign.position.set(f.cx + nx * (out + 0.12), sy, f.cz + nz * (out + 0.12));
+        sign.rotation.y = Math.atan2(nx, nz);
+      }
       // Out front: a gas station's canopy and pumps, or a few customers' cars.
       const fx = f.cx + nx * out, fz = f.cz + nz * out;
       // Paved out front to the road (a lot, with its stalls painted), and a sidewalk round the building.

@@ -10,7 +10,7 @@ import { parseElevation, parseLandcover } from '../shared/terrain.js';
 import { withCounty } from '../shared/county.js';
 import { buildChunkBuffers, CHUNK, CHUNK_BUFS, isChunkBox, paint } from '../client/chunkgeo.js';
 import { newBuf, frameOf, wallRuns } from '../client/geo.js';
-import { styleOf, condOf, roomRuns, wallPanel, shopFront, windowsOf, civicRows, ART, ART_AT, ART_FOR, ART_COLS, ART_ROWS, artUV } from '../client/interior.js';
+import { styleOf, condOf, roomRuns, wallPanel, shopFront, windowsOf, civicRows, signBand, signBoards, ART, ART_AT, ART_FOR, ART_COLS, ART_ROWS, artUV } from '../client/interior.js';
 
 const REAL = new URL('../data/real/', import.meta.url);
 const rows = (name) => JSON.parse(fs.readFileSync(new URL(name, REAL))).rows;
@@ -184,6 +184,36 @@ test('a public building has windows on every wall: tall ones at ground level, a 
   assert.ok(two >= 12 && two < civic.length, `some are tall enough for two rows, not all (${two} of ${civic.length})`);
   assert.ok(seen > civic.length * 2, `their windows show indoors too (${seen} panes)`);
   assert.ok(ladders >= 2, `the flat-roofed ones have a ladder up (${ladders})`);
+});
+
+test('a public building carries its name in the wall its windows leave bare: no board hangs across a window', () => {
+  const civic = walkIn.filter((q) => q.type === 'civic');
+  let bands = 0, between = 0, centred = 0;
+  for (const r of civic) {
+    const f = frameOf(r), runs = wallRuns(f.rects), band = signBand(r, f, runs), what = r.name || 'a public building';
+    if (!band) continue;
+    bands++;
+    const [dx, dz] = f.L(r.doors[0].x, r.doors[0].z), rows = civicRows(r);
+    assert.ok(band.run.nz ? near(dz, band.run.at, 0.5) && near(dx, band.u, 1e-9) : near(dx, band.run.at, 0.5) && near(dz, band.u, 1e-9), `${what}: on its front, the wall its first door is in`);
+    assert.ok(band.h >= 0.5 && band.h <= 0.95, `${what}: a low board, tall enough to read (${band.h.toFixed(2)} m)`);
+    // No window of that wall reaches into the band: not its glass, not the stone round it (0.14 under, 0.16 over), not its sill (0.22 under).
+    for (const w of windowsOf(r, f, runs)) if (w.run === band.run) assert.ok(w.y + w.h + 0.16 <= band.y + 1e-9 || w.y - 0.22 >= band.y + band.h - 1e-9, `${what}: the band is clear of the window at ${w.u.toFixed(1)}, row ${w.f}`);
+    if (rows[1]) between++;
+    assert.ok(band.y + band.h <= r.top - (r.roof ? 0.1 : 0.5) + 1e-9, `${what}: under the eave, or the cap of a flat roof`);
+    assert.ok(band.a >= band.run.a + 0.5 - 1e-9 && band.b <= band.run.b - 0.5 + 1e-9 && band.b - band.a >= 3.4, `${what}: kept in from the corners of the wall`);
+    for (const names of [['Bristol City Hall'], ['Hosford-Telogia Volunteer Fire Department', 'Liberty County Sheriff\'s Department'], ['Clerk of Court', 'Tax Collector', 'Property Appraiser']]) {
+      const at = signBoards(band, names);
+      assert.equal(at.length, names.length, 'a board for every name');
+      at.forEach((p, i) => {
+        assert.ok(p.w > 0.3 && p.u - p.w / 2 >= band.a - 1e-6 && p.u + p.w / 2 <= band.b + 1e-6, `${what}: every board is on the wall (${names.length} names)`);
+        if (i) assert.ok(p.u - p.w / 2 >= at[i - 1].u + at[i - 1].w / 2 + 0.5, `${what}: two boards never touch`);
+      });
+      if (names.length === 1 && band.u - at[0].w / 2 >= band.a && band.u + at[0].w / 2 <= band.b) { assert.ok(near(at[0].u, band.u, 1e-6), `${what}: one name hangs over the doorway`); centred++; }
+    }
+  }
+  assert.ok(bands >= 20 && bands <= civic.length, `most public buildings have room for their name (${bands} of ${civic.length})`);
+  assert.ok(between >= 8 && between < bands, `on the tall ones it hangs between the two rows of windows (${between} of ${bands})`);
+  assert.ok(centred >= bands / 2, `and mostly right over the door (${centred} of ${bands})`);
 });
 
 test('a shop\'s glass front never runs across a doorway, and is the same glass inside and out', () => {

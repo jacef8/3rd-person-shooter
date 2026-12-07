@@ -28,7 +28,7 @@ import { BOATS, RIDES, RIDE_RULES, floats, seatPos, isLand, riderFeet, rideSolid
 import {
   SpatialGrid, generateMap, mapChecksum, moveWithCollision, standAt, platformTop, HOME_KINDS, VEHICLE_TYPES, resolveCircle, rayAgainstBoxes, throwPath, rayBox, rayHitBox, insideBuilding, characterBounds,
   PLAYER_RADIUS, STAND_EYE, CROUCH_EYE, PRONE_EYE, PRONE_SPEED, SPRINT_SPEED, INTERACT_RANGE, DEFAULT_WORLD_SIZE,
-  JUMP_V, JUMP_G, blocksAt, circleOverlapsBox, climbAhead, climbVy, CLIMB, LADDER, ladderAt, drawMs, SWIM_Y, SWIM, maxDive,
+  JUMP_V, JUMP_G, blocksAt, circleOverlapsBox, boxOverlapsBox, climbAhead, climbVy, CLIMB, LADDER, ladderAt, drawMs, SWIM_Y, SWIM, maxDive,
 } from '../shared/world.js';
 import {
   makeWeapon, makeArmor, makeConsumable, weaponStats, DEFAULT_PARTS, armorStats, worldSupply, partFits, isUnlocked,
@@ -821,6 +821,43 @@ const lowerFirst = (t) => t.charAt(0).toLowerCase() + t.slice(1);
 // A claimed building is found again by where its stash locker stands, so a later change to the map
 // data (which can renumber the buildings) doesn't hand someone a different house.
 for (const st of db.structures) if (st.type === 'locker' && st.building != null) { const idx = buildingAt(st.x, st.z); if (idx >= 0) st.building = idx; }
+/**
+ * Room for a stash locker at (x, z) in building `b`: inside its walls, clear of its doorways and of
+ * everything solid. (`but`: the locker itself, when it is one being moved. `exact`: measured against the
+ * real shape of what's there with a hand's width to spare, where a building stands at an angle to the map
+ * and the area round each of its walls and chairs leaves no floor free.)
+ */
+function lockerFits(b, x, z, but = null, exact = false) {
+  const lb = pieceBox('locker', x, z, 0);
+  if (![[lb.minX, lb.minZ], [lb.maxX, lb.minZ], [lb.minX, lb.maxZ], [lb.maxX, lb.maxZ]].every(([cx, cz]) => insideBuilding(b, cx, cz, 0.35))) return false;
+  if (b.doors.some((d) => Math.hypot(d.x - x, d.z - z) < 2.6)) return false;
+  return !solidsNear(x, z, 2).some((o) => o.structId !== but && (o.y0 ?? 0) < terrain.height(x, z) + 2
+    && (exact ? !o.gone && boxOverlapsBox(lb, o, -0.1) : lb.maxX > o.minX && lb.minX < o.maxX && lb.maxZ > o.minZ && lb.minZ < o.maxZ));
+}
+// And it stands on clear floor. What a building is furnished with comes from the map, and a later version
+// of the game can set a room out differently (a hearth kept clear moves the sofa): a locker that a wall or
+// a piece of furniture now stands in is moved to the nearest clear floor in the same building, with all
+// that is in it. (By their real shapes: one that only stands close to something stays where it was put.)
+{
+  let moved = 0;
+  for (const st of db.structures) {
+    const b = st.type === 'locker' && st.building != null ? map.buildings[st.building] : null;
+    if (!b || !insideBuilding(b, st.x, st.z, 0)) continue;
+    const here = pieceBox('locker', st.x, st.z, st.rot, st.y0), base = st.y0 ?? 0;
+    if (!grid.near(st.x, st.z, 2).some((o) => !o.gone && (o.y0 ?? 0) < base + 1.9 && (o.y0 ?? 0) + o.h > base + 0.3 && boxOverlapsBox(here, o, 0.05))) continue;
+    let spot = null;
+    for (const exact of [false, true]) for (let r = 0.4; r <= 12 && !spot; r += 0.4) for (let a = 0; a < 16 && !spot; a++) {
+      const x = st.x + Math.cos(a / 16 * Math.PI * 2) * r, z = st.z + Math.sin(a / 16 * Math.PI * 2) * r;
+      if (lockerFits(b, x, z, st.id, exact)) spot = { x, z };
+    }
+    if (!spot) continue;   // (no clear floor anywhere in there: it stays put)
+    indexStruct(st, false);
+    st.x = spot.x; st.z = spot.z; st.rot = 0; st.y0 = terrain.height(st.x, st.z) - 0.05;
+    indexStruct(st, true);
+    moved++;
+  }
+  if (moved) console.log(`Stash lockers: ${moved} moved onto clear floor (the furniture round ${moved > 1 ? 'them' : 'it'} had changed)`);
+}
 function buildingClaimant(idx) { for (const st of structs.values()) if (PIECES[st.type].claim && st.building === idx) return st; return null; }
 // Loot spots inside a claimed building stop restocking: it's someone's home now.
 const spawnBuilding = map.lootSpawns.map((sp) => (sp.indoor ? buildingAt(sp.x, sp.z) : -1));
@@ -838,14 +875,8 @@ function finishClaimBuilding(p, idx) {
   if (buildingClaimant(idx)) return send(p.ws, { t: 'hack', done: true, text: 'Someone else claimed it first' });
   if (claimOf(p) || !hasMarker(p)) return send(p.ws, { t: 'hack', done: true, text: 'Claim failed' });
   // Find a spot for the locker: near where you stand, clear of walls and doorways.
-  const fits = (x, z) => {
-    const lb = pieceBox('locker', x, z, 0);
-    if (![[lb.minX, lb.minZ], [lb.maxX, lb.minZ], [lb.minX, lb.maxZ], [lb.maxX, lb.maxZ]].every(([cx, cz]) => insideBuilding(b, cx, cz, 0.35))) return false;
-    if (b.doors.some((d) => Math.hypot(d.x - x, d.z - z) < 2.6)) return false;
-    return !solidsNear(x, z, 2).some((o) => (o.y0 ?? 0) < terrain.height(x, z) + 2 && lb.maxX > o.minX && lb.minX < o.maxX && lb.maxZ > o.minZ && lb.minZ < o.maxZ);
-  };
   let spot = null;
-  for (let r = 0; r <= 8 && !spot; r += 0.75) for (let a = 0; a < 12 && !spot; a++) { const x = p.x + Math.cos(a / 12 * Math.PI * 2) * r, z = p.z + Math.sin(a / 12 * Math.PI * 2) * r; if (fits(x, z)) spot = { x, z }; }
+  for (let r = 0; r <= 8 && !spot; r += 0.75) for (let a = 0; a < 12 && !spot; a++) { const x = p.x + Math.cos(a / 12 * Math.PI * 2) * r, z = p.z + Math.sin(a / 12 * Math.PI * 2) * r; if (lockerFits(b, x, z)) spot = { x, z }; }
   if (!spot) return send(p.ws, { t: 'hack', done: true, text: 'No room for a stash locker here — try another spot inside' });
   takeMarker(p);
   const crew = squadOf(p)?.id || null;

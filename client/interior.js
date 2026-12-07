@@ -219,6 +219,39 @@ export function civicRows(r) {
   return rows;
 }
 /**
+ * Where a public building carries its name: a band of bare wall along its front (the wall its first door
+ * is in), over the heads of the ground-floor windows and under the sills of the row above (or under the
+ * eave, or the cap of a flat roof), so that no board is hung across a window.
+ * { run, u, y, h, a, b }: the wall, where the doorway is along it, the bottom of the band, how tall it
+ * is, and how far along the wall it runs. Null where the building has no such wall, or no room on it.
+ */
+export function signBand(r, f, runs) {
+  if (r.type !== 'civic' || !r.doors?.length) return null;
+  const [dx, dz] = f.L(r.doors[0].x, r.doors[0].z);
+  const run = runs.find((q) => (q.nz ? Math.abs(dz - q.at) < 0.5 && dx > q.a && dx < q.b : Math.abs(dx - q.at) < 0.5 && dz > q.a && dz < q.b));
+  if (!run || run.len < 4.4) return null;
+  const rows = civicRows(r), y = rows[0].y + rows[0].h + 0.2;                               // (clear of the stone round the windows below)
+  const top = rows.length > 1 ? rows[1].y - 0.26 : r.roof ? r.top - 0.12 : r.top - 0.56;   // (and of the sill above, the eave, or the roof's cap)
+  if (top - y < 0.5) return null;
+  const h = Math.min(top - y, 0.95);
+  return { run, u: run.nz ? dx : dz, y: y + (top - y - h) / 2, h, a: run.a + 0.5, b: run.b - 0.5 };
+}
+/**
+ * The boards in that band, one for each name the building goes by (`names`, in the order they hang):
+ * [{ u, w }], where each is along the wall and how wide. Side by side, together centred over the doorway
+ * as nearly as the wall allows; each as long as its name needs at that height, and all of them narrowed
+ * alike on a wall too short for them.
+ */
+export function signBoards(band, names) {
+  const GAP = 0.6, gaps = GAP * (names.length - 1), avail = band.b - band.a;
+  let ws = names.map((n) => Math.max(2.4, Math.min(12, band.h * (0.4 * n.length + 0.8))));
+  const sum = ws.reduce((t, w) => t + w, 0);
+  if (sum + gaps > avail) ws = ws.map((w) => w * Math.max(0.1, avail - gaps) / sum);
+  const total = ws.reduce((t, w) => t + w, 0) + gaps, mid = Math.max(band.a + total / 2, Math.min(band.b - total / 2, band.u));
+  let at = mid - total / 2;
+  return ws.map((w) => { const u = at + w / 2; at += w + GAP; return { u, w }; });
+}
+/**
  * Where a house's windows are (and a public building's), the same seen from outside and from in: along
  * each outside wall every few metres, clear of the doors, the corners, a chimney and the ladder up to a
  * flat roof, on each storey.
