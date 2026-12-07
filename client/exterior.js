@@ -114,14 +114,18 @@ export function pushYard(B, b) {
       P(0, 0, yc + r - 0.03, 0.14, 0.2, 0.2, mul(c, 0.82));
       break;
     }
-    case 'woodpile': {   // split firewood stacked between two posts: its cut ends are what you see, each a little in or out of the face
+    case 'woodpile': {   // split firewood stacked between two posts: what shows is its cut ends, no two the same size, and the dark of the stack between them
       for (const k of [-1, 1]) P(k * (L / 2 - 0.04), 0, DOWN, 1.08 - DOWN, 0.07, 0.07, WOODS[3]);
-      const rows = cd === 2 ? 3 : 6, rh = 0.165;
+      const rows = cd === 2 ? 3 : 6, rh = 0.165, span = L - 0.2;
+      P(0, 0, DOWN, rows * rh - 0.04 - DOWN, span - 0.06, Math.max(0.1, D - 0.3), mul(WOODS[3], 0.55));
       for (let i = 0; i < rows; i++) {
-        const n = 8 + ((s >> i) & 1), w = (L - 0.2) / n;
-        for (let j = 0; j < n; j++) {
-          const k = hash(s + i * 31 + j * 7), c = k % 8 === 0 ? mul(WOODS[0], 0.92) : mul(SPLIT, 0.76 + (k % 7) * 0.04);   // (the odd one bark side out)
-          P(-L / 2 + 0.1 + w * (j + 0.5), ((k % 5) - 2) * 0.012, i * rh + (i ? 0 : DOWN), rh - (i ? 0 : DOWN), w, D - 0.05 - (k % 4) * 0.04, c);
+        // (Each row is cut up differently, so the joints never line up into a grid.)
+        let u = -span / 2 + (hash(s + i * 53) % 5) * 0.012;
+        for (let j = 0; u < span / 2 - 0.08; j++) {
+          const k = hash(s + i * 31 + j * 7), w = Math.min(0.15 + (k % 6) * 0.022, span / 2 - u), h = rh - 0.014 - (k % 3) * 0.012;
+          const c = k % 11 === 0 ? mul(WOODS[0], 0.95) : mul(SPLIT, 0.88 + (k % 5) * 0.03);   // (the odd one bark side out)
+          P(u + w / 2, ((k % 5) - 2) * 0.014, i * rh + (i ? 0 : DOWN), h - (i ? 0 : DOWN), w - 0.02, D - 0.05 - (k % 4) * 0.04, c);
+          u += w;
         }
       }
       break;
