@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from '/addons/geometries/RoundedBoxGeometry.js';
 import {
-  generateMap, mapChecksum, moveWithCollision, rayAgainstBoxes, rayBox, characterBounds, insideBuilding, INTERACT_RANGE,
+  generateMap, mapChecksum, moveWithCollision, standAt, rayAgainstBoxes, rayBox, characterBounds, insideBuilding, INTERACT_RANGE,
   PLAYER_RADIUS, STAND_EYE, CROUCH_EYE, PRONE_EYE, PRONE_SPEED, WALK_SPEED, SPRINT_SPEED, CROUCH_SPEED, ADS_SPEED, SLIDE, JUMP_V, JUMP_G, climbAhead, climbVy, LADDER, ladderAt, drawMs, SWIM_Y, SWIM, maxDive, swimmingAt } from '/shared/world.js';
 import {
   ARCHETYPES, MODELS, PARTS, PAINTS, ARMORS, SLOTS, SLOT_LABELS, weaponStats, armorStats, statBars, partFits,
@@ -4461,7 +4461,14 @@ function lookDir() {
 }
 
 /** Where you stand: up on a bridge deck (tracked as you walk) or the ground. */
-function myY() { return state.y !== undefined && state.yx === state.x && state.yz === state.z ? state.y : ground(state.x, state.z); }
+/** Where you stand: what your last step found (the ground, a bridge deck, a top you climbed onto).
+ *  Put somewhere instead (a spawn, a teleport, off a boat): the ground there, or a deck lying on it. */
+function myY() {
+  if (state.y !== undefined && state.yx === state.x && state.yz === state.z) return state.y;
+  if (!state.map) return 0;
+  state.y = standAt(solidsNear(state.x, state.z, 2), state.map.terrain, state.x, state.z); state.yx = state.x; state.yz = state.z;
+  return state.y;
+}
 function eyeHeight() { return state.me?.boat ? rideFeet(state.me.boat.id) + (myRide()?.land && !myRide().stand ? STAND_EYE - 0.45 : myRide()?.land ? STAND_EYE : 0.1 + STAND_EYE) : state.swim ? SWIM_Y - state.dive + 1.55 : myY() + (state.air ? state.air.alt : 0) + (state.hop ? state.hop.alt : 0) + (state.eyeNow ?? STAND_EYE); }
 /** Ease the eye (and the body) toward the stance you picked: about a quarter second to crouch, most
  *  of a second to go prone or get up from it, and you can't move while you're dropping or rising. */

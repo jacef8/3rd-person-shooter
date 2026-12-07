@@ -666,7 +666,11 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
     m.receiveShadow = true;
     return m;
   }
-  /** One chunk's ground; `wet` comes back true if any of it is under water. */
+  /**
+   * One chunk's ground; `wet` comes back true if any of it is under water. Its 8 m cells and the way
+   * each is cut in two (from its +x corner to its +z corner) are the ones shared/terrain.js height()
+   * measures, so everything that stands on the ground stands on these triangles: change both or neither.
+   */
   function buildTerrain(x0, z0) {
     const STEP = 8, N = CHUNK / STEP;
     const pos = [], col = [], idx = [], mat = [];

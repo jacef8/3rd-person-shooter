@@ -619,6 +619,116 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     terrain.setFlats([...townFlats, ...realPads.filter(Boolean)]);
   }
 
+  /**
+   * A boat landing along the line from (x0, z0) on the bank toward the water (ux, uz, a unit vector):
+   * a level pier just over the water, on piles, from the water's edge out past where a boat floats,
+   * and timber steps from the pier up the bank toward the starting point (RIVER.pier). Every piece
+   * is turned to the line, and every height is worked out from the ground you walk on
+   * (terrain.height): the pier's shore end and each flight of steps meet the bank flush, so nothing
+   * is buried in the bank or left hanging over it, and you walk the whole way down without a jump.
+   * `side`: metres to the left of the line (a pier beside a mooring); `atLeast`:
+   * how far along the line the pier reaches at the least; `back`: how far behind the starting point
+   * the steps may run. Nothing is built where there's no water that way.
+   */
+  function pierAndSteps(x0, z0, ux, uz, { side = 0, reach = 36, atLeast = 0, back = 1 } = {}) {
+    const P = RIVER.pier, ang = Math.atan2(uz, ux);
+    const ox = x0 - uz * side, oz = z0 + ux * side;
+    // The ground `s` metres along the line and `lat` to its left; down the middle; and the highest and
+    // lowest of it under the full width of the pier and the steps (a bank that falls away sideways
+    // would bury one edge of a flight fitted to its middle, and leave the other hanging).
+    const W = P.wide / 2, ACROSS = [-1, -0.5, 0, 0.5, 1];
+    const at = (s, lat) => terrain.height(ox + ux * s - uz * lat, oz + uz * s + ux * lat);
+    const g = (s) => at(s, 0);
+    const hi = (s) => Math.max(...ACROSS.map((a) => at(s, a * W))), lo = (s) => Math.min(...ACROSS.map((a) => at(s, a * W)));
+    let sW = -1, sD = -1;   // the water's edge (where the bank comes down to the pier's level), and where a boat floats
+    for (let s = 0; s <= reach; s += 0.1) if (g(s) <= P.top - 0.1) { sW = s; break; }
+    if (sW < 0) return null;
+    for (let s = sW; s <= sW + reach; s += 0.5) if (g(s) <= RIVER.rules.minDepth - 0.1) { sD = s; break; }
+    if (sD < 0) return null;
+    const piece = (sa, sb, top, h, type = 'jetty', half = W, lat = 0) => {   // sa..sb metres along the line, `lat` to its left
+      const sm = (sa + sb) / 2;
+      const b = orientedBox(ox + ux * sm - uz * lat, oz + uz * sm + ux * lat, (sb - sa) / 2, half, ang, { id: boxes.length, h, y0: top - h, type });
+      boxes.push(b); grid.insert(b);
+      return b;
+    };
+    /** Going up the bank from `from`: where the ground (by `of`) first reaches `level` (null if not within `run`). */
+    const upTo = (of, from, level, run) => { for (let s = from; s >= from - run; s -= 0.05) if (of(s) >= level) return s; return null; };
+    const UNDER = 0.4;   // how far the pier runs on into the bank (so there's never a gap to fall through)
+    // The pier's shore end: `head`, where the bank's high side comes down to the deck (the steps start
+    // from here), and the deck itself runs on to where the low side does, so no corner of it hangs short.
+    let sH = sW;
+    while (sH < sW + 4 && hi(sH) > P.top - 0.1) sH += 0.1;
+    const head = upTo(hi, sH, P.top - 0.02, 3) ?? upTo(g, sW, P.top - 0.02, 3) ?? sW - 0.3;   // (a shelf too flat to reach the deck's level: the deck ends a low step above it, at the water's edge)
+    const sE = Math.min(sW + P.maxLen, Math.max(sW + P.minLen, sD + 1.5, atLeast));
+    piece((upTo(lo, head, P.top - 0.02, 4) ?? head) - UNDER, sE, P.top, P.thick);
+    // Piles in pairs under the pier, where it's over water; the pair at the end stands up as mooring posts.
+    const wet = Math.max(head + 0.6, sW + 0.4), pairs = Math.max(2, Math.round((sE - wet) / 2.8) + 1);
+    for (let k = 0; k < pairs; k++) {
+      const s = wet + (sE - 0.14 - wet) * (k / (pairs - 1)), bed = g(s), last = k === pairs - 1;
+      for (const lat of [-1, 1]) piece(s - 0.11, s + 0.11, P.top + (last ? 0.75 : 0.1), P.top + (last ? 0.75 : 0.1) - Math.min(bed, P.top - 0.4) + 0.6, 'pole', 0.11, lat * (W - 0.02));
+    }
+    // The steps: straight flights from the pier up the bank, each a ramp you walk (rampTop) with its
+    // boards drawn as steps (client/chunkgeo.js pushSteps). They stand `clear` proud of the bank all
+    // the way (the ground can't be dug out from under a flight, so one laid on the bank has its treads
+    // half buried): the first comes down onto the pier, as far out as it takes to clear the bank where
+    // the two meet; each runs to the farthest point up the bank it can reach in a straight line over
+    // the ground between; and at the top you step down off the last tread. Where the bank eases off
+    // there are none. (No flight is steeper than maxSlope, well inside what a character climbs.)
+    // Worked out every 10 cm up the bank from the pier's head: point i is at sOf(i).
+    const TOL = 0.04, TILT = 0.1, STEP_OFF = 0.3, sOf = (i) => head - i * 0.1, far = Math.floor((head + back) / 0.1 + 1e-9);
+    /** The flights over a bank whose height (as far as they're concerned) is `fit(s)`: [{ q, foot, low, base, top }], from the pier up. */
+    const flightsOver = (fit) => {
+      const prof = [], over = (i) => (prof[i] ??= fit(sOf(i))) + P.clear, out = [];
+      let li = 0, base = P.top;
+      for (let k = 0; k < 6 && li + 12 <= far; k++) {
+        const low = sOf(li);
+        let best = null;
+        for (let qi = li + 12; qi <= far; qi++) {
+          const q = sOf(qi), top = over(qi), up = top - base;
+          if ((top - (k ? base : P.top + P.clear)) / (low - q) < P.minSlope) continue;   // (the bank itself has to rise that steeply)
+          let foot = Math.max(low, q + up / P.maxSlope), clears = true;
+          for (let ti = qi - 2; clears; ti -= 2) {
+            const i = Math.max(ti, li), drop = top - (over(i) - TOL);   // how far below its top the flight may be by here, at the most
+            if (drop <= 0.01) clears = false;   // (a hump as high as the top: no straight flight goes over it)
+            else foot = Math.max(foot, q + up * (sOf(i) - q) / drop);
+            if (i === li) break;
+          }
+          if (clears && (foot <= low + 1e-6 || (k === 0 && foot <= sE - 2.5))) best = { qi, foot: Math.max(foot, low) };
+        }
+        if (best === null) break;
+        out.push({ q: sOf(best.qi), foot: best.foot, low, base, top: over(best.qi) });
+        li = best.qi; base = over(best.qi);
+      }
+      return out;
+    };
+    // A bank that also falls away sideways: fitted to its high side, the flights stand clear of it
+    // right across, but the top tread can be too tall a step from the middle of the bank. Then a
+    // level landing runs on from the top until the bank comes up to it. Where it never does (the bank
+    // tops out, or there's no room), the flights are held to the bank's middle instead, give or take
+    // a hand's width, and its high side lies against their edge.
+    let flights = flightsOver(hi), landing = null;
+    if (flights.length) {
+      const { q, top } = flights[flights.length - 1];
+      if (g(q) < top - STEP_OFF) {
+        for (let L = 0.8; L <= 3.001 && q - L >= -back - 1e-9; L += 0.1) if (g(q - L) >= top - STEP_OFF) { landing = { from: q - L, to: q, top }; break; }   // (0.8 m at the least: a top has to be 0.6 m wide to stand on)
+        if (!landing) flights = flightsOver((t) => Math.min(hi(t), g(t) + TILT));
+      }
+    }
+    const post = (t, y, lat, least) => { const gap = y - at(t, lat); if (gap > least) piece(t - 0.08, t + 0.08, y - 0.2, gap + 0.4, 'pole', 0.08, lat); };   // a post under a flight or the landing, where it's well clear of the bank
+    for (const { q, foot, low, base, top } of flights) {
+      const len = foot - q, fl = piece(q, foot, base, 0.3);   // (a thin box at the foot's level: what stops a bullet; where you stand is the ramp)
+      fl.ramp = fl.ang !== undefined ? { ax: 'l', s: -1, lo: fl.hw, len, land: 0, base, rise: top - base } : { ax: 'x', s: -1, lo: fl.maxX, len, land: 0, base, rise: top - base };
+      fl.butt = 1;   // (one flight ends where the next begins: see platformTop)
+      for (let t = q + 1.4; t < Math.min(low, foot - 1); t += 2.2) for (const lat of [-1, 1]) post(t, base + (top - base) * (foot - t) / len, lat * (W - 0.1), 0.5);
+    }
+    if (landing) {
+      piece(landing.from, landing.to, landing.top, P.thick).butt = 1;
+      for (const t of landing.to - landing.from > 1.6 ? [landing.from + 0.2, landing.to - 0.2] : [(landing.from + landing.to) / 2]) for (const lat of [-1, 1]) post(t, landing.top - P.thick + 0.2, lat * (W - 0.1), 0.25);
+    }
+    reserve({ minX: Math.min(ox, ox + ux * sE) - 3, minZ: Math.min(oz, oz + uz * sE) - 3, maxX: Math.max(ox, ox + ux * sE) + 3, maxZ: Math.max(oz, oz + uz * sE) + 3 });
+    return { x: ox + ux * sE, z: oz + uz * sE, from: head, to: sE };
+  }
+
   function addHome(kind, cx, cz, townId = null, extra = {}) {
     const hs = 6, w = 0.4, gap = 1.8;
     const id = houses.length;
@@ -658,8 +768,7 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     } else if (kind === 'boathouse') {
       const dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];
       const [ox, oz] = dirs.find(([a, b]) => terrain.exact(cx + a * 24, cz + b * 24) < -1) || dirs[0];
-      const ax = cx + ox * (hs + 7), az = cz + oz * (hs + 7);
-      box(ax - (ox ? 7 : 1), az - (oz ? 7 : 1), ax + (ox ? 7 : 1), az + (oz ? 7 : 1), 0.3, 'jetty', { y0: 0.05 });
+      pierAndSteps(cx + ox * (hs + 0.6), cz + oz * (hs + 0.6), ox, oz, { back: 0 });   // its own mooring, from the wall on the water's side
     }
     const door = { minX: cx - gap / 2, minZ: cz + hs - thick, maxX: cx + gap / 2, maxZ: cz + hs, h: 2.6, y0: terrain.exact(cx, cz + hs) - 0.3 };
     houses.push({ id, kind, townId, x: cx, z: cz, crate: { x: cx, z: cz - 3.1 }, door, biome: biomeName(terrain.biome(cx, cz)), ...extra });
@@ -1170,12 +1279,9 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       const b = bankFrom(c);
       if (!b || Math.abs(b.bx) > half - 60 || Math.abs(b.bz) > half - 60) return null;
       const px = b.bx + c.nx * 5, pz = b.bz + c.nz * 5;   // the landing post, on dry ground
-      // The jetty: from the post out over the water.
+      // Steps down the bank from beside the post, and a pier a boat at the mooring lies along.
       const len = Math.hypot(b.wx - px, b.wz - pz);
-      for (let k = 0; k < len; k += 3) {
-        const jx = px + (b.wx - px) * (k / len), jz = pz + (b.wz - pz) * (k / len);
-        box(jx - 1.6, jz - 1.6, jx + 1.6, jz + 1.6, 0.3, 'jetty', { y0: Math.max(0.05, terrain.exact(jx, jz) + 0.05) });
-      }
+      pierAndSteps(px, pz, (b.wx - px) / len, (b.wz - pz) / len, { side: RIVER.pier.beside, atLeast: len + 1.5 });
       reserve({ minX: Math.min(px, b.wx) - 6, minZ: Math.min(pz, b.wz) - 6, maxX: Math.max(px, b.wx) + 6, maxZ: Math.max(pz, b.wz) + 6 });
       const d = { id: docks.length, name, x: px, z: pz, wx: b.wx, wz: b.wz, nx: c.nx, nz: c.nz, ...extra };
       docks.push(d);
@@ -1622,16 +1728,19 @@ export function circleOverlapsBox(x, z, r, b) {
 /** The surface height of a ramp box (stairs) at (x, z): level for `land` metres at the low end (you
  *  can step on from the side there, even with the stairs against a wall), then up by its rise. */
 export function rampTop(b, x, z) {
-  const r = b.ramp, c = r.ax === 'x' ? x : z, land = r.land || 0;
+  // (`ax`: which way it climbs: along x, along z, or 'l', along a turned box's own length)
+  const r = b.ramp, c = r.ax === 'x' ? x : r.ax === 'z' ? z : (x - b.cx) * b.ca + (z - b.cz) * b.sa, land = r.land || 0;
   return r.base + r.rise * Math.max(0, Math.min(1, ((c - r.lo) * r.s - land) / (r.len - land)));
 }
+/** A ramp's surface at the point of it nearest (x, z). */
+const rampNear = (b, x, z) => (b.ang !== undefined ? rampTop(b, x, z) : rampTop(b, Math.max(b.minX, Math.min(x, b.maxX)), Math.max(b.minZ, Math.min(z, b.maxZ))));
 export function blocksAt(b, y, x, z) {
   if (b.gone) return false;
   if (y === undefined) return true;
   const y0 = b.y0 || 0;
   // A ramp (stairs) only where its surface is too far above your feet to step onto: its high side
   // is a wall to someone beside it, its low end a step.
-  if (b.ramp && x !== undefined) return y0 < y + 1.2 && rampTop(b, Math.max(b.minX, Math.min(x, b.maxX)), Math.max(b.minZ, Math.min(z, b.maxZ))) > y + 0.35;
+  if (b.ramp && x !== undefined) return y0 < y + 1.2 && rampNear(b, x, z) > y + 0.35;
   // Only what's at body height pushes you aside. Something overhead (a ceiling above a bed you
   // jumped on, a shelf at head height) doesn't: being shoved out from under a ceiling that covers
   // the whole building used to carry people out through its wall.
@@ -1713,7 +1822,7 @@ export function moveWithCollision(x, z, dx, dz, r, solids, terrain, fromY, lift 
   for (let i = 0; i < steps; i++) {
     const p = resolveCircle(x + dx / steps, z + dz / steps, r, solids, y === undefined ? y : y + lift);   // up in a jump, low things pass under you
     if (terrain) {
-      const ny = stand(p.x, p.z, y, lift + 0.45);   // a step up, or (in a jump) onto whatever you've cleared
+      const ny = stand(p.x, p.z, y, lift + STEP_UP);   // a step up, or (in a jump) onto whatever you've cleared
       const run = Math.hypot(p.x - x, p.z - z);
       // Too steep to climb stops you, but a step up onto something standing on the ground (a bridge deck
       // where two meet, a crate, a low wall, the side of a staircase) doesn't: a curb's height on foot,
@@ -1741,12 +1850,23 @@ const insideTop = (b, x, z, m) => {
 };
 /** A top wide enough to stand on (a fence or a wall's top isn't: you go over it). */
 const wideTop = (b) => (b.ang !== undefined ? Math.min(b.hw, b.hd) * 2 : Math.min(b.maxX - b.minX, b.maxZ - b.minZ)) >= 0.6;
+/** How far up you step without a jump: a curb, a stair, the edge of a deck. */
+export const STEP_UP = 0.45;
+/**
+ * Where you stand when you're put somewhere rather than walking there (stepping off a boat, at a
+ * spawn point, after a teleport): the ground, or the top of a deck or a slab lying on it that you'd
+ * have stepped up onto. (Taking the bare ground left people shin-deep in a landing's boards.)
+ */
+export function standAt(solids, terrain, x, z) {
+  const g = terrain.height(x, z);
+  return Math.max(g, platformTop(solids, x, z, g + STEP_UP));
+}
 /** The highest top you could stand on at (x, z), no higher than `maxTop` (-Infinity if none). */
 export function platformTop(solids, x, z, maxTop) {
   let best = -Infinity;
   for (const b of solids) {
     if (!climbable(b) || !wideTop(b)) continue;
-    if (!insideTop(b, x, z, b.structId ? -0.06 : 0.05)) continue;   // (built pieces right to the edge: floors, stairs and roofs butt up against each other)
+    if (!insideTop(b, x, z, b.structId || b.butt ? -0.06 : 0.05)) continue;   // (built pieces right to the edge: floors, stairs and roofs butt up against each other; so do a landing's flights of steps)
     const top = b.ramp ? rampTop(b, x, z) : (b.y0 || 0) + b.h;
     if (top > maxTop || top <= best) continue;
     best = top;
@@ -1765,7 +1885,7 @@ export function climbAhead(solids, x, z, dx, dz, y) {
     const px = x + dx * d, pz = z + dz * d;
     for (const b of solids) {
       if (b.gone || !blocksAt(b, y, px, pz) || !circleOverlapsBox(px, pz, 0.25, b)) continue;
-      const h = (b.ramp ? rampTop(b, Math.max(b.minX, Math.min(px, b.maxX)), Math.max(b.minZ, Math.min(pz, b.maxZ))) : (b.y0 || 0) + b.h) - y;
+      const h = (b.ramp ? rampNear(b, px, pz) : (b.y0 || 0) + b.h) - y;
       if (!climbable(b) || h > CLIMB.max) return best;   // a wall too high, or one you can't climb: no
       if (h > CLIMB.min && h > best) best = h;
     }

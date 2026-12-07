@@ -354,7 +354,7 @@ export function createTerrain(seed, size, elevation = null, landcover = null) {
     return h;
   }
 
-  // Lazily sampled 8 m grid.
+  // Lazily sampled 8 m grid: the ground's own shape (the corners of the triangles it's drawn with).
   const n = Math.ceil(size / SAMPLE) + 2;
   const tiles = new Map();
   function sampleAt(i, j) {
@@ -375,7 +375,11 @@ export function createTerrain(seed, size, elevation = null, landcover = null) {
     const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fz));
     const u = fx - i, v = fz - j;
     const a = sampleAt(i, j), b = sampleAt(i + 1, j), c = sampleAt(i, j + 1), d = sampleAt(i + 1, j + 1);
-    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+    // The two flat triangles the ground is drawn with (client/worldview.js buildTerrain: each 8 m cell
+    // is cut corner to corner, from its +x corner to its +z corner), not a smooth blend of the four
+    // corners: on a bank the blend is a twisted sheet that lies as much as a metre off the drawn
+    // triangles, and what stands on the ground has to stand on the ground you see.
+    return u + v <= 1 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1 - u) + (b - d) * (1 - v);
   }
 
   /** What stops a bullet: the ground (bridge decks are boxes of their own). */

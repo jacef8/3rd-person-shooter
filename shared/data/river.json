@@ -49,6 +49,18 @@
     "_about": "A landing on the river bank for each river town (within maxFromTown of the river) and each swamp camp. Buy, repair and launch boats here; river freight runs between landings.",
     "maxFromTown": 4500
   },
+  "pier": {
+    "_about": "What a landing (and a fish camp's own mooring) is built of: a level pier just over the water, on piles, from the water's edge out past where a boat floats (minLen..maxLen metres), and timber steps from the pier up the bank. top: the pier's deck above the water; wide: how wide the pier and the steps are; minSlope: the bank must rise at least this steeply (rise over run) for steps to be built on it; maxSlope: the steepest a flight is built (off a steeper bank it comes down onto the pier further out); clear: how far the steps stand proud of the bank under them (and the step down off the top one); beside: at a landing the pier lies this far to one side of the mooring, so a boat ties up along it.",
+    "top": 0.4,
+    "thick": 0.25,
+    "wide": 2.4,
+    "minSlope": 0.22,
+    "maxSlope": 0.85,
+    "clear": 0.22,
+    "minLen": 5,
+    "maxLen": 18,
+    "beside": 2.5
+  },
   "camps": {
     "_about": "River-people camps in the swamp, away from roads and towns: a landing, a few river shacks (too close to the trader to claim: see stash.json claim.awayFromTraders) and a camp trader. No fighting within safeRadius of the camp's landing (where the trader deals), so the shacks up the bank can be fought over and defended; areaRadius is how far the camp's name reaches.",
     "names": [

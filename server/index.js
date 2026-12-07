@@ -26,7 +26,7 @@ import { serveStatic } from './static.js';
 import webpush from 'web-push';
 import { BOATS, RIDES, RIDE_RULES, floats, seatPos, isLand, riderFeet, rideSolids } from '../shared/boats.js';
 import {
-  SpatialGrid, generateMap, mapChecksum, moveWithCollision, HOME_KINDS, VEHICLE_TYPES, resolveCircle, rayAgainstBoxes, throwPath, rayBox, rayHitBox, insideBuilding, characterBounds,
+  SpatialGrid, generateMap, mapChecksum, moveWithCollision, standAt, platformTop, HOME_KINDS, VEHICLE_TYPES, resolveCircle, rayAgainstBoxes, throwPath, rayBox, rayHitBox, insideBuilding, characterBounds,
   PLAYER_RADIUS, STAND_EYE, CROUCH_EYE, PRONE_EYE, PRONE_SPEED, SPRINT_SPEED, INTERACT_RANGE, DEFAULT_WORLD_SIZE,
   JUMP_V, JUMP_G, blocksAt, circleOverlapsBox, climbAhead, climbVy, CLIMB, LADDER, ladderAt, drawMs, SWIM_Y, SWIM, maxDive,
 } from '../shared/world.js';
@@ -113,7 +113,18 @@ const own = (table, key) => (typeof key === 'string' && key[0] !== '_' && Object
 const nth = (list, i) => { const k = typeof i === 'string' && /^\d+$/.test(i) ? Number(i) : i; return Number.isInteger(k) && k >= 0 && k < list.length ? list[k] : undefined; };
 /** Where a character stands: a boat deck, a bridge deck (its tracked height, while it's still where it was
  *  measured), or the ground; plus how high it is on a jump. */
-const standing = (c) => (c.y !== undefined && c.yx === c.x && c.yz === c.z ? c.y : terrain.height(c.x, c.z));
+// Where a character stands: what its last move found (the ground, a bridge deck, a top it climbed onto).
+// A player who was put somewhere instead (off a boat, at a spawn, by a teleport) stands on the ground
+// there, on a deck lying on it or on a pier over the water (setDownY), worked out once and kept
+// until they move.
+const standing = (c) => {
+  if (c.y !== undefined && c.yx === c.x && c.yz === c.z) return c.y;
+  if (!c.ws) return terrain.height(c.x, c.z);
+  c.y = setDownY(c.x, c.z); c.yx = c.x; c.yz = c.z;
+  return c.y;
+};
+/** A bot or an animal has walked to `np` (moveWithCollision): there, and at the height it found. */
+const walked = (b, np) => { b.x = np.x; b.z = np.z; b.y = np.y; b.yx = np.x; b.yz = np.z; };
 const gy = (c) => (c.boat ? boatFeet(c) : standing(c) - (c.swim ? c.dive || 0 : 0) + (c.air ? c.air.alt : 0) + (c.hop ? c.hop.alt : 0));   // (swimming: down by how deep you've dived)   // where a character's feet are: the ground, a boat deck, or up in the air on a jump
 const MAP_SUM = mapChecksum(map);
 
@@ -848,7 +859,7 @@ function finishClaimBuilding(p, idx) {
     if (d.ang === undefined || Math.abs(sn) < 0.01 || Math.abs(cs) < 0.01) mk('door', d.x, d.z, d.ang === undefined ? (d.out[0] === 0 ? 0 : 1) : Math.abs(sn) < 0.01 ? 0 : 1, { claimOf: locker.id });
     else mk('door', d.x, d.z, 0, { claimOf: locker.id, ang: d.ang });
   }
-  placeAt(p, p.x, p.z);   // step out of the locker if it went in where you stood
+  placeAt(p, p.x, p.z, standing(p));   // step out of the locker if it went in where you stood
   locker.spawn = { x: p.x, z: p.z };
   feed(`${p.name} claimed a ${lowerFirst(buildingLabel(idx))}`);
   send(p.ws, { t: 'hack', done: true, text: `Claimed! This ${lowerFirst(buildingLabel(idx))} is now your stash house: stash locker inside, ${b.doors.length} lockable door${b.doors.length > 1 ? 's' : ''}.` });
@@ -1552,13 +1563,13 @@ function updateNpc(b, dt, now) {
     const dx = b.target.x - b.x, dz = b.target.z - b.z, d = Math.hypot(dx, dz), step = NPC.merchant.speed * dt;
     const np = moveWithCollision(b.x, b.z, dx / d * step, dz / d * step, PLAYER_RADIUS, solidsNear(b.x, b.z, step + 2), terrain);
     if (Math.hypot(np.x - b.x, np.z - b.z) < step * 0.2) { b.stuckFor += dt; if (b.stuckFor > 8) { b.target = null; b.stuckFor = 0; } } else b.stuckFor = 0;
-    b.x = np.x; b.z = np.z; b.yaw = Math.atan2(dx, dz);
+    walked(b, np); b.yaw = Math.atan2(dx, dz);
   } else if (b.kind === 'settler') {
     if (!b.wander || Math.hypot(b.wander.x - b.x, b.wander.z - b.z) < 1 || Math.random() < 0.003) b.wander = { x: b.homeX + (Math.random() - 0.5) * 16, z: b.homeZ + (Math.random() - 0.5) * 16 };
     if (Math.random() < 0.5) return;
     const dx = b.wander.x - b.x, dz = b.wander.z - b.z, d = Math.hypot(dx, dz) || 1, step = 1.2 * dt;
     const np = moveWithCollision(b.x, b.z, dx / d * step, dz / d * step, PLAYER_RADIUS, solidsNear(b.x, b.z, 3), terrain);
-    b.x = np.x; b.z = np.z; b.yaw = Math.atan2(dx, dz);
+    walked(b, np); b.yaw = Math.atan2(dx, dz);
   }
 }
 function npcDown(b, attacker) {
@@ -1738,8 +1749,17 @@ function removeBoat(b) {
   boatRt.delete(b.id); boatIdx.delete(b.id);
 }
 const nearestDock = (x, z) => map.docks.reduce((a, d) => (!a || Math.hypot(d.x - x, d.z - z) < Math.hypot(a.x - x, a.z - z) ? d : a), null);
-/** Somewhere dry to step out onto, near (x, z). */
+/** Somewhere dry to step out onto, near (x, z): a pier or a deck right beside you first (with `y`,
+ *  its top), then the bank. */
 function landingSpot(x, z, maxR = RV.rules.exitRange) {
+  for (let r = 1.5; r <= Math.min(maxR, 5.5); r += 1) for (let a = 0; a < 16; a++) {
+    const px = x + Math.cos(a * Math.PI / 8) * r, pz = z + Math.sin(a * Math.PI / 8) * r;
+    const solids = solidsNear(px, pz, 3), top = platformTop(solids, px, pz, 1.3);
+    if (top < 0.15 || top < terrain.height(px, pz) + 0.05) continue;   // (nothing there, awash, or buried in the bank)
+    if ([[0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]].some(([ox, oz]) => platformTop(solids, px + ox, pz + oz, 1.3) !== top)) continue;   // (room to stand, not its very edge)
+    const fixed = resolveCircle(px, pz, PLAYER_RADIUS, solids, top);
+    if (Math.hypot(fixed.x - px, fixed.z - pz) < 0.3) return { x: px, z: pz, y: top };
+  }
   for (let r = 1.5; r <= maxR; r += 1) for (let a = 0; a < 16; a++) {
     const px = x + Math.cos(a * Math.PI / 8) * r, pz = z + Math.sin(a * Math.PI / 8) * r;
     if (terrain.height(px, pz) < DEEP_WATER + 0.3) continue;
@@ -1806,7 +1826,7 @@ function leaveBoat(p, force = false) {
   if (!spot && force) { spot = landingSpot(b.x, b.z, 90); if (!spot) { const d = nearestDock(b.x, b.z); spot = { x: d.x, z: d.z }; } }
   if (!spot) { toast(p, 'Steer in to the bank to get out'); return false; }
   unseat(p);
-  placeAt(p, spot.x, spot.z);
+  placeAt(p, spot.x, spot.z, spot.y);
   // Stepping off at a landing hands over any freight bound for it (no need to find the post).
   for (const d of map.docks) if (mooredAt(b, d)) deliverRiverFreight(p, d);
   return true;
@@ -1976,7 +1996,7 @@ function sinkBoat(b, by) {
     const spot = besideRide(b) || { x: b.x + 3, z: b.z, y: terrain.height(b.x + 3, b.z) };
     for (const o of boatOccupants(b)) {
       unseat(o);
-      placeAt(o, spot.x, spot.z);
+      placeAt(o, spot.x, spot.z, spot.y);
       if (!o.dead) applyDamage(o, def.animal || def.pedal || def.stand ? 10 : 25, by, false);
       toast(o, def.animal ? `Your ${def.name.toLowerCase()} went down. You were thrown clear.` : `The ${def.name.toLowerCase()} is wrecked. You got out.`);
     }
@@ -1986,7 +2006,7 @@ function sinkBoat(b, by) {
     }
   } else {
     const spot = landingSpot(b.x, b.z, 90) || (() => { const d = nearestDock(b.x, b.z); return { x: d.x, z: d.z }; })();
-    for (const o of boatOccupants(b)) { unseat(o); placeAt(o, spot.x, spot.z); toast(o, 'The boat went down. You swam for the bank.'); }
+    for (const o of boatOccupants(b)) { unseat(o); placeAt(o, spot.x, spot.z, spot.y); toast(o, 'The boat went down. You swam for the bank.'); }
     b.spill = spot;
   }
   // Bulk freight goes down with her; everything else washes up on the bank (or spills in the road).
@@ -2543,7 +2563,7 @@ function updateDog(b, dt, now) {
   if (d < 1.2) return;
   const step = speed * dt;
   const np = moveWithCollision(b.x, b.z, dx / d * step, dz / d * step, 0.4, solidsNear(b.x, b.z, step + 2), terrain);
-  b.x = np.x; b.z = np.z; b.yaw = Math.atan2(dx, dz);
+  walked(b, np); b.yaw = Math.atan2(dx, dz);
 }
 function defenseInteract(p, st) {
   const kind = PIECES[st.type].defense;
@@ -3954,7 +3974,7 @@ function updateAnimal(b, dt, alive) {
     if (prey) {
       const dx = prey.x - b.x, dz = prey.z - b.z, step = a.speed * dt;
       const np = moveWithCollision(b.x, b.z, dx / pd * step, dz / pd * step, 0.6, solidsNear(b.x, b.z, step + 2), terrain);
-      b.x = np.x; b.z = np.z; b.yaw = Math.atan2(dx, dz);
+      walked(b, np); b.yaw = Math.atan2(dx, dz);
       if (pd < 2.2 && Date.now() >= (b.nextBite || 0)) { b.nextBite = Date.now() + 1000; applyDamage(prey, a.bite || EV.hoghunt.boarBite, b, false); }
       b.hunting = true;
       return;
@@ -3980,7 +4000,7 @@ function updateAnimal(b, dt, alive) {
   const step = speed * dt;
   const np = moveWithCollision(b.x, b.z, mx / l * step, mz / l * step, 0.5, solidsNear(b.x, b.z, step + 2), terrain);
   if (Math.hypot(np.x - b.x, np.z - b.z) < step * 0.2) b.wander = null;   // blocked: pick somewhere else
-  b.x = np.x; b.z = np.z;
+  walked(b, np);
   b.yaw = Math.atan2(mx, mz);
 }
 
@@ -4116,7 +4136,7 @@ function updateBots(dt, now) {
     if (ml > 1) { mx /= ml; mz /= ml; }
     const np = moveWithCollision(b.x, b.z, mx * speed * dt, mz * speed * dt, PLAYER_RADIUS, solidsNear(b.x, b.z, 3), terrain);
     if (Math.hypot(np.x - b.x, np.z - b.z) < 0.001 && (mx || mz)) { b.wander = null; b.strafe = -(b.strafe || 1); }
-    b.x = np.x; b.z = np.z;
+    walked(b, np);
   }
 }
 
@@ -5474,13 +5494,25 @@ function deployOptions(p) {
     })(),
   };
 }
-function placeAt(p, x, z) {
+/**
+ * Where someone set down at (x, z) stands: the ground, a deck lying on it, or (over the water) the
+ * pier that's there. Never the river bed under its boards: set down there, you were shoved out
+ * sideways from under the deck and into the river.
+ */
+function setDownY(x, z) {
+  const solids = solidsNear(x, z, 2);
+  if (terrain.height(x, z) < 0.2) { const top = platformTop(solids, x, z, 1.3); if (top >= 0.15) return top; }
+  return standAt(solids, terrain, x, z);
+}
+function placeAt(p, x, z, y) {
   if (p.boat) unseat(p);
-  const fixed = resolveCircle(x, z, PLAYER_RADIUS, solidsNear(x, z, 3), terrain.height(x, z));
+  const at = y ?? setDownY(x, z);   // (`y`: up on something the ground isn't, when the caller knows)
+  const fixed = resolveCircle(x, z, PLAYER_RADIUS, solidsNear(x, z, 3), at);
   p.x = fixed.x; p.z = fixed.z;
+  p.y = fixed.x === x && fixed.z === z ? at : setDownY(p.x, p.z); p.yx = p.x; p.yz = p.z;
   // Number each teleport: movement the client sent before it saw this one is stale and ignored.
   p.tp = (p.tp || 0) + 1;
-  send(p.ws, { t: 'correct', x: p.x, z: p.z, force: true, tp: p.tp });
+  send(p.ws, { t: 'correct', x: p.x, z: p.z, y: +p.y.toFixed(3), force: true, tp: p.tp });
 }
 function handleDeploy(p, msg) {
   if (!p.dead && !p.deploying) return;
@@ -6233,7 +6265,7 @@ wss.on('connection', (ws) => {
         if (msg.spawnRide && own(RIDES, msg.spawnRide.type) && Number.isFinite(msg.spawnRide.x) && Number.isFinite(msg.spawnRide.z)) { const q = msg.spawnRide, b = newBoat(q.type, q.x, q.z, Number(q.yaw) || 0, null, { world: 1, color: 0, keys: q.keys !== false }); return send(p.ws, { t: 'devRide', id: b.id }); }
         if (msg.rideCount) return send(p.ws, { t: 'devRide', counts: db.boats.reduce((a, b) => (a[b.type] = (a[b.type] || 0) + 1, a), {}) });
         if (msg.killEventBots) { for (const b of [...bots.values()]) if (b.eventId && !b.dead && (!msg.only || b.kind === msg.only)) { applyDamage(b, 99999, p, true); } return; }
-        if (Number.isFinite(msg.x) && Number.isFinite(msg.z)) placeAt(p, msg.x, msg.z);
+        if (Number.isFinite(msg.x) && Number.isFinite(msg.z)) placeAt(p, msg.x, msg.z, Number.isFinite(msg.y) ? msg.y : undefined);
         return;
     }
   }
@@ -6303,7 +6335,7 @@ function snapshotFor(r, views, now) {
   }
   const fast = JSON.stringify({
     t: 'snap', players: 0,
-    bots: [...bots.values()].filter((b) => !b.dead && near(b)).map((b) => ({ id: b.id, name: b.name, kind: b.kind, x: +b.x.toFixed(2), z: +b.z.toFixed(2), yaw: +b.yaw.toFixed(3), hp: Math.round(b.hp), maxHp: b.maxHp, stun: isStunned(b, now) ? 1 : 0, ...(b.crouch ? { crouch: true } : {}) })),
+    bots: [...bots.values()].filter((b) => !b.dead && near(b)).map((b) => ({ id: b.id, name: b.name, kind: b.kind, x: +b.x.toFixed(2), z: +b.z.toFixed(2), yaw: +b.yaw.toFixed(3), hp: Math.round(b.hp), maxHp: b.maxHp, stun: isStunned(b, now) ? 1 : 0, ...(b.crouch ? { crouch: true } : {}), ...(standing(b) > terrain.height(b.x, b.z) + 0.03 ? { y: +standing(b).toFixed(2) } : {}) })),
     boats: db.boats.filter((b) => near(b, isLand(b.type) ? RIDE_SEEN : INTEREST) || (BOATS[b.type].loud && rtOf(b).speed > 1 && Math.hypot(b.x - r.x, b.z - r.z) < BOATS[b.type].loud)).map((b) => ({ id: b.id, type: b.type, x: +b.x.toFixed(2), z: +b.z.toFixed(2), yaw: +b.yaw.toFixed(3), hp: Math.round(b.hp), max: BOATS[b.type].hp, owner: b.ownerName, mine: canUseBoat(r, b) ? 1 : 0, seats: rtOf(b).seats, fast: rtOf(b).speed > 1 ? 1 : 0,
       ...(isLand(b.type) ? { y: +rideY(b).toFixed(2), c: b.color || 0, ...(b.keys === false ? { nk: 1 } : {}), ...(b.world ? { w: 1 } : {}), ...(rtOf(b).speed > 0.3 ? { sp: +rtOf(b).speed.toFixed(1), ...(rtOf(b).rev ? { rev: 1 } : {}) } : {}) } : {}) })),
     charges: [...charges.values()].filter((c) => near(c)).map((c) => ({ id: c.id, x: c.x, z: c.z, y: c.y, detAt: c.detAt })),
@@ -6392,7 +6424,7 @@ function worldTick() {
       level: level(p), sh: shielded(p) ? 1 : 0, camo: camoActive(p), hacking: !!p.hack, prot: (p.protectedUntil || 0) > now, boat: p.boat || null, seat: p.seat ?? null,
       ...(p.hop?.ladder ? { lad: 1, ly: +p.hop.ly.toFixed(2) } : {}),   // on a ladder: climbing pose
       air: p.air ? p.air.mode : undefined, alt: p.air ? Math.round(p.air.alt * 10) / 10 : p.hop ? Math.round(p.hop.alt * 100) / 100 : undefined,
-      y: !p.boat && standing(p) > terrain.height(p.x, p.z) + 0.8 ? +standing(p).toFixed(2) : undefined,   // up on a bridge deck
+      y: !p.boat && standing(p) > terrain.height(p.x, p.z) + 0.03 ? +standing(p).toFixed(2) : undefined,   // up on something: a bridge deck, a pier, a porch, a crate (sent from 0.8 m up only, everyone else saw you shin-deep in a deck)
       ...(p.swim ? { sw: 1, y: +(SWIM_Y - (p.dive || 0)).toFixed(2) } : {}),   // swimming (y: how deep)
       aim: p.aiming && !p.dead ? 1 : 0,
       ...(p.sprint && !p.dead ? { sp: 1 } : {}),   // sprinting: gun put away

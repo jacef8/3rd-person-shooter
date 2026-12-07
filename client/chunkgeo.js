@@ -47,7 +47,8 @@ export const pick = (list, id) => list[hash(id) % list.length];
 /**
  * Append a box to flat geometry arrays. A turned box is built in its own frame and turned into place.
  * `tile`: metres of wall to one repeat of its texture (0: plain). `topTile`: the same for its top (a
- * deck's boards, laid by where it is, so decks side by side line up); tops are plain otherwise.
+ * deck's boards, laid by where it is, so decks side by side line up; on a turned deck, a pier or a
+ * flight of steps, laid across it); tops are plain otherwise.
  * `under`: [buffer, colour] for its underside, where that is a room's ceiling.
  */
 export function pushBox(buf, b, color, tile, noBottom = false, topTile = 0, under = null) {
@@ -55,6 +56,7 @@ export function pushBox(buf, b, color, tile, noBottom = false, topTile = 0, unde
   const { minX, minZ, maxX, maxZ } = turned ? { minX: -b.hw, minZ: -b.hd, maxX: b.hw, maxZ: b.hd } : b;
   const ca = turned ? b.ca : 1, sa = turned ? b.sa : 0, ox = turned ? b.cx : 0, oz = turned ? b.cz : 0;
   const y0 = b.y0 || 0, h = y0 + b.h;
+  const lay = turned ? ((ox * 0.37 + oz * 0.61) % 1 + 1) % 1 : 0;   // (a turned deck's boards start somewhere of their own, so a flight of steps isn't one board repeated)
   const faces = [
     // normal, 4 corners (counter-clockwise from outside), uv size
     [[1, 0, 0], [[maxX, y0, maxZ], [maxX, y0, minZ], [maxX, h, minZ], [maxX, h, maxZ]], maxZ - minZ],
@@ -74,12 +76,53 @@ export function pushBox(buf, b, color, tile, noBottom = false, topTile = 0, unde
       const shade = top ? 0.93 : 1;
       out.col.push(paintIn[0] * shade, paintIn[1] * shade, paintIn[2] * shade);
       if (out.uv) {
-        if (top && topTile) out.uv.push((ox + x * ca - z * sa) / topTile, (oz + x * sa + z * ca) / topTile);
+        if (top && topTile) out.uv.push(turned ? x / topTile + lay : (ox + x * ca - z * sa) / topTile, turned ? z / topTile : (oz + x * sa + z * ca) / topTile);
         else if (!tile || top || width < 1.2) out.uv.push(0.02, 0.02);   // a plain wall pixel of the texture
         else out.uv.push(((i === 1 || i === 2) ? width : 0) / tile, (y > y0 ? b.h : 0) / tile);
       }
     });
     out.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+}
+/**
+ * A flight of timber steps on a ramp box (shared/world.js pierAndSteps): treads and risers of boards
+ * between two stringers, from the ramp's foot up to its top. What you walk on is the ramp itself, a
+ * straight line through the steps: it crosses each tread a third of the way back from its nose, so a
+ * foot is never more than a boot's sole into a board or a hand's width over one. For drawing only.
+ */
+export const STEP_RISE = 0.19, STEP_SET = 0.35;
+export function pushSteps(planks, plain, b, color) {
+  const turned = b.ang !== undefined, r = b.ramp;
+  const ca = turned ? b.ca : 1, sa = turned ? b.sa : 0, cx = turned ? b.cx : (b.minX + b.maxX) / 2, cz = turned ? b.cz : (b.minZ + b.maxZ) / 2;
+  const hd = turned ? b.hd : (b.maxZ - b.minZ) / 2, ang = turned ? b.ang : 0;
+  const lo = r.ax === 'l' ? r.lo : r.lo - cx;   // the foot, in the box's own frame; `a` metres up the flight from it is at lo + a * r.s
+  const n = Math.max(2, Math.round(r.rise / STEP_RISE)), run = r.len / n, step = r.rise / n;
+  const part = (buf, a0, a1, z0, z1, y0, y1, col, boards) => {   // a level piece: a0..a1 up the flight, z0..z1 across it
+    const x0 = lo + a0 * r.s, x1 = lo + a1 * r.s, mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
+    pushBox(buf, { ang, ca, sa, cx: cx + mx * ca - mz * sa, cz: cz + mx * sa + mz * ca, hw: Math.abs(x1 - x0) / 2, hd: (z1 - z0) / 2, y0, h: y1 - y0 }, col, boards ? 4 : 0, false, boards ? 2.5 : 0);
+  };
+  const dark = COLORS.pole, shade = color.map((v) => v * 0.82), T = 0.05;   // (T: a board's thickness)
+  const topOf = (i) => r.base + step * (i + STEP_SET);
+  for (let i = 0; i < n; i++) {
+    const top = topOf(i);
+    part(planks, i * run - 0.04, (i + 1) * run, -hd + 0.05, hd - 0.05, top - T, top, color, true);                                     // the tread, its nose over the riser
+    part(planks, i * run, i * run + 0.03, -hd + 0.07, hd - 0.07, i ? topOf(i - 1) - T : r.base - 0.15, top - T, shade, true);   // the riser under it
+  }
+  part(planks, r.len - 0.03, r.len, -hd + 0.07, hd - 0.07, topOf(n - 1) - T - step - 0.12, topOf(n - 1) - T, shade, true);   // a board closing the back, under the top tread
+  // The stringers: a sloped beam down each side, from the top to the foot.
+  for (const side of [-1, 1]) {
+    const z0 = side < 0 ? -hd : hd - 0.07, z1 = z0 + 0.07;
+    const pt = (a, y, z) => { const x = lo + a * r.s; return [cx + x * ca - z * sa, y, cz + x * sa + z * ca]; };
+    const y = (a) => r.base + r.rise * (a / r.len);
+    const A = -0.05, B = r.len + 0.02, up = 0.03, dn = 0.3;
+    const c = [pt(A, y(A) - dn, z0), pt(B, y(B) - dn, z0), pt(B, y(B) + up, z0), pt(A, y(A) + up, z0), pt(A, y(A) - dn, z1), pt(B, y(B) - dn, z1), pt(B, y(B) + up, z1), pt(A, y(A) + up, z1)];
+    const quad = (i0, i1, i2, i3) => {
+      const p = [c[i0], c[i1], c[i2], c[i3]], u = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]], v = [p[3][0] - p[0][0], p[3][1] - p[0][1], p[3][2] - p[0][2]];
+      const nx = u[1] * v[2] - u[2] * v[1], ny = u[2] * v[0] - u[0] * v[2], nz = u[0] * v[1] - u[1] * v[0], l = Math.hypot(nx, ny, nz) || 1, base = plain.pos.length / 3;
+      for (const q of p) { plain.pos.push(q[0], q[1], q[2]); plain.nor.push(nx / l, ny / l, nz / l); plain.col.push(dark[0], dark[1], dark[2]); if (plain.uv) plain.uv.push(0.02, 0.02); }
+      plain.idx.push(base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2);   // (both ways round: a thin beam seen from either side)
+    };
+    quad(0, 1, 2, 3); quad(4, 5, 6, 7); quad(3, 2, 6, 7); quad(0, 1, 5, 4);
   }
 }
 /** A steel ladder: two rails and a rung every 30 cm, across the box's wider side. */
@@ -507,6 +550,7 @@ export function buildChunkBuffers({ boxes, bldgs, homes = [], ownHouse = null })
   for (const b of boxes) {
     if (b.type === 'ladder') { pushLadder(B.plain, b); continue; }
     if (b.type === 'furn') { pushFurniture(B.furn, b); continue; }
+    if (b.ramp && b.type === 'jetty') { pushSteps(B.planks, B.plain, b, COLORS.jetty); continue; }
     const [c, tex] = paint(b, ownHouse);
     pushBox(tex && B[tex] && UV_BUFS.has(tex) ? B[tex] : B.plain, b, c, tex ? 4 : 0, false, b.type === 'jetty' ? 2.5 : 0, b.lid ? [B.plain, CEILINGS[b.type] || CEILING] : null);
   }

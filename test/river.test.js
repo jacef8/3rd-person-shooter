@@ -10,6 +10,7 @@ import { generateMap } from '../shared/world.js';
 import { makeWeapon, xpForLevel } from '../shared/items.js';
 import { floats, stepBoat, BOATS } from '../shared/boats.js';
 import { DEEP_WATER } from '../shared/terrain.js';
+import RIVER from '../shared/data/river.json' with { type: 'json' };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, ms = 8000) {
@@ -153,6 +154,10 @@ test('buy a boat, drive it, haul river freight landing to landing', async (t) =>
   await press(a, () => !a.you.boat, 9000, 'step off');
   await a.toast(/Delivered 1 load of river freight/);
   await until(() => a.you.cash === cash + job.pay);
+  // ...and you're set down on the landing's pier: on its boards, not on the river bed under them.
+  const off = a.msgs.filter((m) => m.t === 'correct' && m.force).at(-1);
+  assert.ok(Math.abs(off.y - RIVER.pier.top) < 0.005, `stepped off onto the pier (y ${off.y})`);
+  assert.ok(map.terrain.height(off.x, off.z) < off.y - 0.04 && Math.hypot(off.x - dest.wx, off.z - dest.wz) < 6, 'beside the mooring, over the water or the bank under the deck');
 });
 
 test('boats get stolen and sunk; swamp camps trade and are safe ground', async (t) => {
