@@ -30,6 +30,30 @@ export function wallRuns(rects) {
 }
 
 /**
+ * A house's chimney, if it has one (two houses in nine): up the outside of a gable end of its biggest
+ * piece, in the middle of that wall (under the ridge), with the fireplace behind it indoors. `rects` and
+ * `doors` ([[x, z]], each doorway) in the building's own frame; `runs`: its outside walls (wallRuns).
+ * { run, u, w, d, top }: the wall it stands against (one of `runs`), how far along it, how wide and deep
+ * it is, and where its top is. Null without one. The map keeps the hearth clear by this (shared/world.js),
+ * and the page builds the stack and the fireplace by it (client/exterior.js, client/interior.js).
+ */
+export function chimneyAt(r, rects, doors, runs) {
+  if ((r.type !== 'home' && r.type !== 'farmhouse') || !r.roof || !r.real) return null;
+  const id = (r.look ?? r.bldg ?? 1) | 0;
+  if (hash(id * 71 + 29) % 9 >= 2) return null;
+  let big = null;
+  for (const q of rects) if (!big || (q[2] - q[0]) * (q[3] - q[1]) > (big[2] - big[0]) * (big[3] - big[1])) big = q;
+  // (the ridge runs along the piece's longer side: client/chunkgeo.js roofPiece)
+  const [x0, z0, x1, z1] = big, alongX = x1 - x0 >= z1 - z0, span = alongX ? z1 - z0 : x1 - x0, mid = alongX ? (z0 + z1) / 2 : (x0 + x1) / 2;
+  if (span < 4.5) return null;
+  const ends = runs.filter((q) => (alongX ? q.nx !== 0 && (Math.abs(q.at - x0) < 0.01 || Math.abs(q.at - x1) < 0.01) : q.nz !== 0 && (Math.abs(q.at - z0) < 0.01 || Math.abs(q.at - z1) < 0.01))
+    && q.a <= mid - 1.4 && q.b >= mid + 1.4
+    && !doors.some(([lx, lz]) => Math.abs((alongX ? lx : lz) - q.at) < 0.5 && Math.abs((alongX ? lz : lx) - mid) < 2.0));
+  if (!ends.length) return null;
+  return { run: ends[hash(id * 13 + 5) % ends.length], u: mid, w: 1.24, d: 0.55, top: r.top + Math.min(3.2, (span + 0.8) * 0.38) + 0.7 };
+}
+
+/**
  * How far gone a building is, 0 (as new) to 1, from its own number (`look`: its row in the county data,
  * which never changes). A place somebody runs (a named one: `name` on its record, `nm` on its walls) is
  * looked after; so, mostly, is a public building; a barn or a warehouse has seen more weather.

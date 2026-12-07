@@ -9,7 +9,7 @@ import { createTerrain, biomeName, DEEP_WATER, MAX_STEP_SLOPE, BRIDGE_DECK, DECK
 import { polyDist, lakeDepth, segDist, project, REAL_SIZE } from './geography.js';
 import RIVER from './data/river.json' with { type: 'json' };
 import EXTRA from './data/real-extra.json' with { type: 'json' };
-import { wallRuns, condOf } from './bldg.js';
+import { wallRuns, condOf, chimneyAt } from './bldg.js';
 import LOCALS from './data/locals.json' with { type: 'json' };
 export { WATER_LEVEL } from './terrain.js';
 
@@ -341,7 +341,8 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     barn: [['hay', 1.3, 1.0, 1.0], ['hay', 1.3, 1.0, 1.9], ['bench', 2.0, 0.7, 0.9], ['crates', 1.2, 1.2, 1.2], ['hay', 1.3, 1.0, 1.0]],
   };
   const MIDDLE = { home: ['table', 1.5, 0.95, 0.76], farmhouse: ['table', 1.6, 1.0, 0.76], building: ['aisle', 3.2, 0.9, 1.6], civic: ['table', 2.4, 1.1, 0.76], warehouse: ['pallets', 1.2, 1.0, 0.5], barn: ['hay', 1.3, 1.0, 1.0] };
-  function furnish(rects, mid, alongX, type, floorY, rand, doorL, lootL, put, gapL) {
+  // (`keep`: a stretch of floor nothing is stood on, [x0, z0, x1, z1]: the hearth of a house with a fireplace)
+  function furnish(rects, mid, alongX, type, floorY, rand, doorL, lootL, put, gapL, keep = null) {
     const kit = FURN[type] || FURN.building;
     const rooms = [];
     for (const [x0, z0, x1, z1] of rects) {
@@ -356,6 +357,7 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       if (doorL.some((p) => nearPt(p, 3.3))) return false;   // (a Contact stands 2.6 m inside the front door)
       if (lootL.some((p) => nearPt(p, 1.0))) return false;
       if (gapL && nearPt(gapL, 1.7)) return false;
+      if (keep && ax0 < keep[2] && ax1 > keep[0] && az0 < keep[3] && az1 > keep[1]) return false;
       if (mid !== null && rects.length === 1 && (alongX ? ax0 < mid + 0.2 && ax1 > mid - 0.2 : az0 < mid + 0.2 && az1 > mid - 0.2)) return false;
       return !placed.some(([bx0, bz0, bx1, bz1]) => ax0 < bx1 + 1.0 && ax1 > bx0 - 1.0 && az0 < bz1 + 1.0 && az1 > bz0 - 1.0);   // a metre to walk between pieces
     };
@@ -525,6 +527,7 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
         const lb = orientedBox(wx, wz, r.along === 'x' ? 0.35 : D / 2, r.along === 'x' ? D / 2 : 0.35, ang,
           { id: boxes.length, h: top - y0 + 0.15, y0, type: 'ladder', ladderTop: top, ladderIn: [-(ox * ca - oz * sa), -(ox * sa + oz * ca)], bldg, real: 1 });
         boxes.push(lb); grid.insert(lb);
+        rec.ladder = [+lx.toFixed(2), +lz.toFixed(2)];   // (where it stands, in the building's frame: no window is drawn behind it, client/interior.js windowsOf)
       }
     }
     // Loot inside: one spot per ~120 m² of floor, up to 3, in the bigger pieces and off the walls.
@@ -538,13 +541,17 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       lootSpawns.push({ x: wx, z: wz, zone, indoor: true });
       lootL.push([lx, lz]);
     }
-    // Furniture: solid (cover, and you walk round it), kept off the doorways, the loot and the gap in the interior wall.
+    // A house with a chimney has its fireplace behind it (bldg.js chimneyAt): the hearth, and room to stand at it, is left clear.
+    const ch = chimneyAt(rec, rects, doorL, wallRuns(rects));
+    const hearth = ch && (ch.run.nx ? [Math.min(ch.run.at, ch.run.at - ch.run.nx * (WALL + 1.3)), ch.u - 1.25, Math.max(ch.run.at, ch.run.at - ch.run.nx * (WALL + 1.3)), ch.u + 1.25]
+      : [ch.u - 1.25, Math.min(ch.run.at, ch.run.at - ch.run.nz * (WALL + 1.3)), ch.u + 1.25, Math.max(ch.run.at, ch.run.at - ch.run.nz * (WALL + 1.3))]);
+    // Furniture: solid (cover, and you walk round it), kept off the doorways, the loot, the hearth and the gap in the interior wall.
     if (!opts.noFurniture) furnish(rects, mid, alongX, type, base, rand, doorL, lootL, (x0, z0, x1, z1, hh, extra) => {
       const [wx, wz] = W((x0 + x1) / 2, (z0 + z1) / 2);
       const [fx, fz] = [extra.fr[0] * ca - extra.fr[1] * sa, extra.fr[0] * sa + extra.fr[1] * ca];
       const b = orientedBox(wx, wz, (x1 - x0) / 2, (z1 - z0) / 2, ang, { id: boxes.length, h: hh, y0: base, type: 'furn', bldg, real: 1, ...extra, fr: [+fx.toFixed(3), +fz.toFixed(3)] });
       boxes.push(b); grid.insert(b);
-    }, gapL);
+    }, gapL, hearth);
     return null;
   }
   const inBounds = (minX, minZ, maxX, maxZ) => minX > -half + 30 && maxX < half - 30 && minZ > -half + 30 && maxZ < half - 30;

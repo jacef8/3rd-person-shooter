@@ -11,7 +11,7 @@
 // All for drawing only (the walls and the furniture are what's solid). No three.js and no page here:
 // this runs on the worker that builds the near world as well as on the page (client/chunkgeo.js).
 import { hash, pushBox, pushQuad, pushBeam, frameOf, wallRuns } from './geo.js';
-import { wearOf, condOf } from '../shared/bldg.js';
+import { wearOf, condOf, chimneyAt } from '../shared/bldg.js';
 export { wearOf, condOf };
 
 export const WALL = 0.3;                                          // how thick a building's walls are (shared/world.js)
@@ -205,32 +205,32 @@ function levelPanel(f, buf, x0, z0, x1, z1, y, color, down, uv = null) {
  * { run, u, w, d, top }: the wall it stands against (one of `runs`), how far along it, how wide and deep
  * it is, and where its top is. Null without one. The same from outside and from in.
  */
-export function chimneyOf(r, f, runs) {
-  if ((r.type !== 'home' && r.type !== 'farmhouse') || !r.roof || !r.real) return null;
-  const id = (r.look ?? r.bldg ?? 1) | 0;
-  if (hash(id * 71 + 29) % 9 >= 2) return null;
-  let big = null;
-  for (const q of f.rects) if (!big || (q[2] - q[0]) * (q[3] - q[1]) > (big[2] - big[0]) * (big[3] - big[1])) big = q;
-  // (the ridge runs along the piece's longer side: client/chunkgeo.js roofPiece)
-  const [x0, z0, x1, z1] = big, alongX = x1 - x0 >= z1 - z0, span = alongX ? z1 - z0 : x1 - x0, mid = alongX ? (z0 + z1) / 2 : (x0 + x1) / 2;
-  if (span < 4.5) return null;
-  const doors = (r.doors || []).map((d) => f.L(d.x, d.z));
-  const ends = runs.filter((q) => (alongX ? q.nx !== 0 && (Math.abs(q.at - x0) < 0.01 || Math.abs(q.at - x1) < 0.01) : q.nz !== 0 && (Math.abs(q.at - z0) < 0.01 || Math.abs(q.at - z1) < 0.01))
-    && q.a <= mid - 1.4 && q.b >= mid + 1.4
-    && !doors.some(([lx, lz]) => Math.abs((alongX ? lx : lz) - q.at) < 0.5 && Math.abs((alongX ? lz : lx) - mid) < 2.0));
-  if (!ends.length) return null;
-  return { run: ends[hash(id * 13 + 5) % ends.length], u: mid, w: 1.24, d: 0.55, top: r.top + Math.min(3.2, (span + 0.8) * 0.38) + 0.7 };
+export const chimneyOf = (r, f, runs) => chimneyAt(r, f.rects, (r.doors || []).map((d) => f.L(d.x, d.z)), runs);   // (the rule itself: shared/bldg.js, where the map reads it too)
+/**
+ * A public building's rows of windows from the ground up ([{ y, h }]): tall ones on the ground floor, as a
+ * hall or a courthouse has, and a second row over them where there is wall enough left under the eave
+ * (or under the cap of a flat roof) for one.
+ */
+export function civicRows(r) {
+  const fy = r.pad ?? (r.floor ?? 0) + 0.05, ceil = r.ceil ?? r.top - 0.3;
+  const rows = [{ y: fy + WIN.sill, h: Math.max(WIN.h, Math.min(2.0, ceil - 0.3 - fy - WIN.sill)) }];
+  const y1 = ceil + 0.55, top1 = r.roof ? r.top - 0.35 : r.top - 0.8;
+  if (top1 - y1 >= 0.8) rows.push({ y: y1, h: Math.min(WIN.h, top1 - y1) });
+  return rows;
 }
 /**
- * Where a house's windows are, the same seen from outside and from in: along each outside wall every
- * few metres, clear of the doors and the corners, on each storey. [{ run, u, y, f, k, board }]: the wall,
- * how far along it, the bottom of the glass, which storey, a number of its own, and whether it has been
- * boarded over (a derelict house: two in five; a worn one, the odd window).
+ * Where a house's windows are (and a public building's), the same seen from outside and from in: along
+ * each outside wall every few metres, clear of the doors, the corners, a chimney and the ladder up to a
+ * flat roof, on each storey.
+ * [{ run, u, y, h, f, k, board }]: the wall, how far along it, the bottom of the glass and how tall it is,
+ * which storey, a number of its own, and whether it has been boarded over (a derelict house: two in
+ * five; a worn one, the odd window).
  */
 export function windowsOf(r, f, runs) {
   const floor = r.floor ?? 0, fy = r.pad ?? floor + 0.05, wallTop = r.top - (r.roof ? 0 : 0.3);
   const doors = (r.doors || []).map((d) => f.L(d.x, d.z)), storeys = Math.max(1, Math.round((wallTop - floor) / 3.2)), out = [];
   const cond = condOf(r), seed = hash(((r.look ?? r.bldg ?? 1) | 0) * 131 + 7), ch = chimneyOf(r, f, runs);
+  const rows = r.type === 'civic' ? civicRows(r) : null, lad = r.ladder || null;
   for (const run of runs) {
     const onThis = doors.filter(([lx, lz]) => (run.nz ? Math.abs(lz - run.at) < 0.5 && lx > run.a && lx < run.b : Math.abs(lx - run.at) < 0.5 && lz > run.a && lz < run.b)).map(([lx, lz]) => (run.nz ? lx : lz));
     const n = Math.floor((run.len - 1.4) / WIN.every);
@@ -238,11 +238,12 @@ export function windowsOf(r, f, runs) {
       const u = run.a + (run.len - (n - 1) * WIN.every) / 2 + k * WIN.every;
       if (onThis.some((du) => Math.abs(du - u) < 1.9)) continue;
       if (ch && ch.run === run && Math.abs(ch.u - u) < 1.75) continue;   // (the chimney stands there)
-      for (let s = 0; s < storeys; s++) {
-        const y = fy + WIN.sill + s * 3.2;
-        if (y + WIN.h > wallTop - 0.3) break;
+      if (lad && Math.abs((run.nz ? lad[1] : lad[0]) - run.at) < 0.6 && Math.abs((run.nz ? lad[0] : lad[1]) - u) < 1.0) continue;   // (and there, the ladder to the roof)
+      for (let s = 0; s < (rows ? rows.length : storeys); s++) {
+        const y = rows ? rows[s].y : fy + WIN.sill + s * 3.2, h = rows ? rows[s].h : WIN.h;
+        if (!rows && y + h > wallTop - 0.3) break;
         const k = hash(seed + Math.round(u * 10) * 13 + Math.round(run.at * 10) * 7 + (run.nx * 3 + run.nz) * 101 + s * 977);
-        out.push({ run, u, y, f: s, k, board: cond === 2 ? k % 5 < 2 : cond === 1 ? k % 16 === 0 : false });
+        out.push({ run, u, y, h, f: s, k, board: cond === 2 ? k % 5 < 2 : cond === 1 ? k % 16 === 0 : false });
       }
     }
   }
@@ -312,7 +313,7 @@ export function pushRooms(B, r) {
   const doors = (r.doors || []).map((d) => f.L(d.x, d.z));
   const doorsOn = (run) => (run.outer ? doors.filter(([lx, lz]) => (run.along === 'x' ? Math.abs(lz - run.outer.at) < 0.5 && lx > run.outer.a && lx < run.outer.b : Math.abs(lx - run.outer.at) < 0.5 && lz > run.outer.a && lz < run.outer.b)).map(([lx, lz]) => (run.along === 'x' ? lx : lz)) : []);
   const outers = runs.filter((q) => q.outer).map((q) => q.outer);
-  const wins = homey ? windowsOf(r, f, outers).filter((w) => w.f === 0) : [];
+  const wins = homey || t === 'civic' ? windowsOf(r, f, outers).filter((w) => w.f === 0) : [];
   const front = r.front && shop ? shopFront(r, f, r.front) : null;
   const furn = r.furn || [];
   let n = 0;   // (counts what has been placed: the building's own numbers pick each thing)
@@ -470,13 +471,14 @@ export function pushRooms(B, r) {
     }
   }
 
-  // ---- a house's windows from inside: casing, the daylight in the glass, a stool, and curtains or a blind
-  const dress = s % 10, cloth = st.tone(CURTAINS[(s >>> 5) % CURTAINS.length]);
+  // ---- the windows from inside: casing, the daylight in the glass, a stool, and curtains or a blind (a public
+  // building's: blinds, where it has anything)
+  const dress = homey ? s % 10 : 6 + s % 4, cloth = st.tone(CURTAINS[(s >>> 5) % CURTAINS.length]);
   for (const w of wins) {
     const run = runs.find((q) => q.outer === w.run);
     if (!run || w.u < run.a + 0.7 || w.u > run.b - 0.7) continue;
     if (tallAlong(run, furn, 1.35).some(([a, b]) => w.u > a - 0.45 && w.u < b + 0.45)) continue;   // (what stands against the wall there hides it)
-    const y = w.y, h = Math.min(WIN.h, cy - 0.25 - y), wk = hash(s + Math.round(w.u * 10) * 13 + Math.round(run.at * 10));
+    const y = w.y, h = Math.min(w.h, cy - 0.25 - y), wk = hash(s + Math.round(w.u * 10) * 13 + Math.round(run.at * 10));
     if (h < 0.6) continue;
     onWall(f, D, run, w.u, 0.012, y - 0.1, h + 0.2, WIN.w + 0.24, 0.024, st.trim);
     if (w.board) {   // boarded over (outside too: exterior.js): the back of the sheet, dark against the room

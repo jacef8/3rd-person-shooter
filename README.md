@@ -161,7 +161,7 @@ The world is built from open data for the real place, in `data/real/` (about 3.8
 - **Buildings:** every real building footprint, about 7,400 placed (Microsoft's open building
   footprints and OpenStreetMap, via Overture). Each is a building you can walk into, at its real size
   and position on a level pad cut into the real ground: houses with siding and pitched roofs, barns,
-  warehouses, shops, and brick civic buildings. 26 landmarks keep their real names (Liberty County
+  warehouses, shops with glass fronts, and public buildings with rows of tall windows in stone surrounds. 26 landmarks keep their real names (Liberty County
   Courthouse, Bristol City Hall, the libraries, churches, the Apalachicola Ranger Station). Shop and
   brand names are left out on purpose. Any of them can be claimed as a stash house.
 - **Towns:** the game's own part of each town is now just the Authority's compound (the Contact, a

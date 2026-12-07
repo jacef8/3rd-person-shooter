@@ -9,8 +9,8 @@ import { generateMap } from '../shared/world.js';
 import { parseElevation, parseLandcover } from '../shared/terrain.js';
 import { withCounty } from '../shared/county.js';
 import { buildChunkBuffers, CHUNK, CHUNK_BUFS, isChunkBox, paint } from '../client/chunkgeo.js';
-import { newBuf, frameOf } from '../client/geo.js';
-import { styleOf, condOf, roomRuns, wallPanel, shopFront, ART, ART_AT, ART_FOR, ART_COLS, ART_ROWS, artUV } from '../client/interior.js';
+import { newBuf, frameOf, wallRuns } from '../client/geo.js';
+import { styleOf, condOf, roomRuns, wallPanel, shopFront, windowsOf, civicRows, ART, ART_AT, ART_FOR, ART_COLS, ART_ROWS, artUV } from '../client/interior.js';
 
 const REAL = new URL('../data/real/', import.meta.url);
 const rows = (name) => JSON.parse(fs.readFileSync(new URL(name, REAL))).rows;
@@ -151,9 +151,44 @@ test('a house\'s windows are the same windows from indoors as from outside', () 
   assert.ok(lit > 8 && lit < houses, `some houses have a light on after dark, not all (${lit} of ${houses})`);
 });
 
+test('a public building has windows on every wall: tall ones at ground level, a row above where the wall allows, the same glass indoors as out', () => {
+  const civic = walkIn.filter((q) => q.type === 'civic');
+  assert.ok(civic.length >= 20, `${civic.length} public buildings`);
+  let two = 0, seen = 0, ladders = 0;
+  for (const r of civic) {
+    const f = frameOf(r), rows = civicRows(r), wins = windowsOf(r, f, wallRuns(f.rects)), what = r.name || 'a public building';
+    assert.ok(wins.filter((w) => w.f === 0).length >= 3, `${what} has windows at ground level`);
+    assert.ok(rows[0].h > 1.5 && near(rows[0].y - r.pad, 0.9) && rows[0].y + rows[0].h < r.ceil - 0.25, `${what}: tall ones, their sills at table height and their heads under the ceiling`);
+    if (rows[1]) {
+      two++;
+      assert.ok(rows[1].y > r.ceil + 0.4 && rows[1].h >= 0.8 && rows[1].y + rows[1].h <= r.top - (r.roof ? 0.34 : 0.79), `${what}: the row above is in the wall over the ceiling, under the eave or the cap of the roof`);
+    }
+    for (const w of wins) assert.ok(w.y === rows[w.f].y && w.h === rows[w.f].h, 'every window is in one of its rows');
+    if (r.ladder) { ladders++; for (const w of wins) assert.ok(!(Math.abs((w.run.nz ? r.ladder[1] : r.ladder[0]) - w.run.at) < 0.6 && Math.abs((w.run.nz ? r.ladder[0] : r.ladder[1]) - w.u) < 1.0), `${what}: no window behind the ladder up to its roof`); }
+    const out = buildChunkBuffers({ boxes: [], bldgs: [{ ...r, furn: furnitureOf(r) }] });
+    const panes = [];   // outside: a box of glass each (24 corners), dark or with a lamp on behind it
+    for (const g of [out.panes, out.litpanes]) {
+      if (!g) continue;
+      for (let i = 0; i < g.pos.length; i += 72) { let x = 0, y0 = Infinity, y1 = -Infinity, z = 0; for (let k = 0; k < 72; k += 3) { x += g.pos[i + k] / 24; z += g.pos[i + k + 2] / 24; y0 = Math.min(y0, g.pos[i + k + 1]); y1 = Math.max(y1, g.pos[i + k + 1]); } panes.push([x, y0, y1, z]); }
+    }
+    assert.equal(panes.length, wins.filter((w) => !w.board).length, `${what}: a pane of glass outside for every window that is not boarded over, and no other glass`);
+    if (condOf(r) === 2) assert.ok(!out.litpanes, 'nobody is in a derelict one: no lit windows');
+    for (let i = 0; out.skyglass && i < out.skyglass.pos.length; i += 12) {   // indoors: a flat pane each (4 corners)
+      let x = 0, y0 = Infinity, y1 = -Infinity, z = 0;
+      for (let k = 0; k < 12; k += 3) { x += out.skyglass.pos[i + k] / 4; z += out.skyglass.pos[i + k + 2] / 4; y0 = Math.min(y0, out.skyglass.pos[i + k + 1]); y1 = Math.max(y1, out.skyglass.pos[i + k + 1]); }
+      const twin = panes.find((p) => Math.hypot(p[0] - x, p[3] - z) < 0.45 && near(p[1], y0, 0.01) && near(p[2], y1, 0.01));
+      assert.ok(twin, `${what}: the glass seen from indoors at ${x.toFixed(1)}, ${z.toFixed(1)} is the same window outside`);
+      seen++;
+    }
+  }
+  assert.ok(two >= 12 && two < civic.length, `some are tall enough for two rows, not all (${two} of ${civic.length})`);
+  assert.ok(seen > civic.length * 2, `their windows show indoors too (${seen} panes)`);
+  assert.ok(ladders >= 2, `the flat-roofed ones have a ladder up (${ladders})`);
+});
+
 test('a shop\'s glass front never runs across a doorway, and is the same glass inside and out', () => {
   let fronts = 0, withDoor = 0;
-  for (const r of walkIn.filter((q) => q.type === 'building' || q.type === 'civic')) {
+  for (const r of walkIn.filter((q) => q.type === 'building')) {
     const front = roadFront(r);
     if (!front) continue;
     const f = frameOf(r), sf = shopFront(r, f, front);

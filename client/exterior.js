@@ -280,14 +280,14 @@ export function pushOutside(B, r, wall = null) {
   const doorsL = (r.doors || []).map((d) => [...f.L(d.x, d.z), d.top ?? fy + 2.42]);
   const onRun = (q, lx, lz) => (q.nz ? Math.abs(lz - q.at) < 0.5 && lx > q.a && lx < q.b : Math.abs(lx - q.at) < 0.5 && lz > q.a && lz < q.b);
   const doorsOn = (q) => doorsL.filter(([lx, lz]) => onRun(q, lx, lz)).map(([lx, lz, top]) => [q.nz ? lx : lz, top]);
-  const wins = homey ? windowsOf(r, f, runs) : [], ch = homey ? chimneyOf(r, f, runs) : null;
+  const wins = homey || t === 'civic' ? windowsOf(r, f, runs) : [], ch = homey ? chimneyOf(r, f, runs) : null;
   const sf = r.front && shop ? shopFront(r, f, r.front) : null, sfC = sf ? (sf.nz ? sf.wx : sf.wz) : 0, sfS = sf ? (sf.nz ? sf.nz : -sf.nx) : 1;
   const sfRun = sf ? runs.find((q) => q.nx === sf.nx && q.nz === sf.nz && Math.abs(q.at - (sf.nz ? sf.wz : sf.wx)) < 0.05 && q.a <= sfC + 0.5 && q.b >= sfC - 0.5) || null : null;
   const occ = new Map(), yards = new Map();
   for (const q of runs) {
     const o = [], y = [];
     for (const [du, top] of doorsOn(q)) o.push([du - 0.98, du + 0.98, -1e9, top + 0.3]);
-    for (const w of wins) if (w.run === q) o.push([w.u - 1.14, w.u + 1.14, w.y - 0.3, w.y + WIN.h + 0.2]);
+    for (const w of wins) if (w.run === q) o.push([w.u - 1.14, w.u + 1.14, w.y - 0.3, w.y + w.h + 0.2]);
     if (ch && ch.run === q) o.push([ch.u - ch.w / 2 - 0.15, ch.u + ch.w / 2 + 0.15, -1e9, 1e9]);
     if (q === sfRun) o.push([sfC - sf.front / 2 - 0.3, sfC + sf.front / 2 + 0.3, -1e9, 1e9]);
     for (const [x0, z0, x1, z1, top, kind] of r.yard || []) {

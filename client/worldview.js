@@ -1099,7 +1099,7 @@ vBlade = position.y;
     for (const b of list) (isChunkBox(b) ? boxes : apart).push(b);
     const bldgs = (buildingsIn.get(key(cx, cz)) || []).map((r0) => {
       const r = r0.rects && r0.pad !== undefined ? { ...r0, furn: furnitureOf(r0), yard: yardOf(r0) } : r0;
-      if (!((r.type === 'building' || r.type === 'civic') && r.top - (r.floor ?? 0) > 2.8)) return r;
+      if (!(r.type === 'building' && r.top - (r.floor ?? 0) > 2.8)) return r;   // (a shop's glass front faces the road; a public building has windows all round instead)
       const cxr = (r.minX + r.maxX) / 2, czr = (r.minZ + r.maxZ) / 2;
       let front = null, nd = 60;
       for (const q of map.roadsNear(cxr, czr, 60)) {

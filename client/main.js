@@ -4897,6 +4897,20 @@ function setCloak(g, opacity) {
 }
 
 const markerEls = new Map();
+// The HUD's own blocks and a phone's buttons, measured a few times a second: a label on something out in the world is never
+// printed across one.
+const HUD_BLOCKS = ['minimap', 'where', 'vitals', 'xpfeed', 'weapon', 'topleft'];
+let hudBlocks = [], hudBlocksAt = -1e9;
+function hudRects() {
+  const now = performance.now();
+  if (now - hudBlocksAt > 300) {
+    hudBlocksAt = now;
+    hudBlocks = [...HUD_BLOCKS.map((id) => $(id)), ...($('touch')?.querySelectorAll(':scope > .tbtn:not(.idle), :scope > .ttop, :scope > .tmore') || [])]
+      .filter((el) => el && getComputedStyle(el).visibility !== 'hidden')   // (a button that isn't showing just now takes up no room)
+      .map((el) => el.getBoundingClientRect()).filter((r) => r.width > 1 && r.height > 1);
+  }
+  return hudBlocks;
+}
 function marker(key, cls, text, pos) {
   let el = markerEls.get(key);
   if (!el) { el = document.createElement('div'); $('markers').append(el); markerEls.set(key, el); }
@@ -4907,8 +4921,22 @@ function marker(key, cls, text, pos) {
   el.style.display = behind ? 'none' : '';
   // Held on screen whole (it's centred on the spot): a long label at the edge isn't cut off.
   const hw = Math.max(16, (el.offsetWidth || 32) / 2 + 8), hh = Math.max(16, (el.offsetHeight || 20) / 2 + 8);
-  el.style.left = `${Math.max(hw, Math.min(innerWidth - hw, (v.x * 0.5 + 0.5) * innerWidth))}px`;
-  el.style.top = `${Math.max(hh, Math.min(innerHeight - hh, (-v.y * 0.5 + 0.5) * innerHeight))}px`;
+  let x = Math.max(hw, Math.min(innerWidth - hw, (v.x * 0.5 + 0.5) * innerWidth)), y = Math.max(hh, Math.min(innerHeight - hh, (-v.y * 0.5 + 0.5) * innerHeight));
+  // …and clear of the HUD: where it would land on one of the HUD's blocks it goes to the nearest spot beside a block that is on
+  // screen and clear of them all (of them all: the place card sits right under the minimap, and out of one is into the other).
+  const blocks = hudRects();
+  const onHud = (px, py) => blocks.some((r) => px + hw > r.left + 0.01 && px - hw < r.right - 0.01 && py + hh > r.top + 0.01 && py - hh < r.bottom - 0.01);
+  if (onHud(x, y)) {
+    let best = null;
+    for (const r of blocks) for (const [nx, ny] of [[r.left - hw, y], [r.right + hw, y], [x, r.top - hh], [x, r.bottom + hh]]) {
+      if (nx < hw || nx > innerWidth - hw || ny < hh || ny > innerHeight - hh || onHud(nx, ny)) continue;
+      const d = Math.abs(nx - x) + Math.abs(ny - y);
+      if (!best || d < best[2]) best = [nx, ny, d];
+    }
+    if (best) { x = best[0]; y = best[1]; }
+  }
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
   el.dataset.seen = '1';
 }
 

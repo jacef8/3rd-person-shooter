@@ -2,7 +2,7 @@
 // arrays. No three.js and no page here, so the same code runs in a background worker
 // (client/chunkworker.js) as well as on the page (client/worldview.js).
 import { hash, pick, newBuf, pushBox, frameOf, wallRuns } from './geo.js';
-import { styleOf, condOf, wallFinish, ceilingFinish, floorFinish, pushRooms, pushShackRoofFrame, windowsOf, shopFront, WIN, PLY } from './interior.js';
+import { styleOf, condOf, wallFinish, ceilingFinish, floorFinish, pushRooms, pushShackRoofFrame, windowsOf, civicRows, shopFront, WIN, PLY } from './interior.js';
 import { pushYard, pushOutside } from './exterior.js';
 import { pushCamp } from './camps.js';
 export { hash, pick, newBuf, pushBox };
@@ -133,7 +133,8 @@ export function pushFlatRoof(buf, r, wall) {
   const pieces = turned ? r.rects : [[r.minX, r.minZ, r.maxX, r.maxZ]];
   const ca = turned ? Math.cos(r.ang) : 1, sa = turned ? Math.sin(r.ang) : 0, ox = turned ? r.cx : 0, oz = turned ? r.cz : 0;
   const lum = wall[0] * 0.3 + wall[1] * 0.59 + wall[2] * 0.11;
-  const trim = lum > 0.5 ? [0.3, 0.29, 0.28] : [0.84, 0.8, 0.72];   // a cream cornice on dark walls, dark bronze on light ones
+  // a cream cornice on dark walls, dark bronze on light ones; a public building's parapet is stone, as its window surrounds are
+  const trim = r.type === 'civic' ? weathered(STONE, r.real ? condOf(r) : 0).map((v) => v * 0.94) : lum > 0.5 ? [0.3, 0.29, 0.28] : [0.84, 0.8, 0.72];
   const tar = [0.27, 0.27, 0.28], unit = [0.66, 0.67, 0.68], top = r.top, seed = hash(r.look ?? r.bldg ?? `${r.minX},${r.minZ}`);
   const at = (x0, z0, x1, z1, y0, h, c) => {
     const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
@@ -223,6 +224,7 @@ export function pushStorefront(buf, glass, r, toward, litGlass = glass) {
  * lamp on behind them after dark.
  */
 export const TRIM = [0.93, 0.92, 0.88], SILL = [0.86, 0.85, 0.8], STOOP = [0.62, 0.61, 0.58], FOUND = [0.46, 0.45, 0.43], PANE = [0.06, 0.08, 0.1];
+const STONE = [0.82, 0.8, 0.74], PLINTH = [0.4, 0.4, 0.39];   // a public building's window surrounds and the course round its foot
 export const SHUTTERS = [[0.13, 0.22, 0.16], [0.1, 0.11, 0.12], [0.14, 0.2, 0.34], [0.42, 0.13, 0.1], [0.36, 0.33, 0.28]];
 export const DOORS = [[0.42, 0.13, 0.1], [0.1, 0.11, 0.12], [0.14, 0.2, 0.34], [0.93, 0.92, 0.88], [0.4, 0.28, 0.16], [0.13, 0.3, 0.2]];
 // ---- furniture (shared/world.js furnish): one solid box each, drawn here with its real parts.
@@ -456,6 +458,47 @@ export function pushHouseDetail(buf, glass, r, roofColor, litGlass = glass) {
     }
   }
 }
+/**
+ * A public building's walls: a dark course round the foot, a band of stone where the floor above is, and
+ * its rows of windows in stone surrounds (interior.js windowsOf: the same ones its rooms show from inside),
+ * clear of the doors and of the ladder up to its roof.
+ */
+export function pushCivicDetail(buf, glass, r, litGlass = glass) {
+  const rects = r.rects || [[r.minX, r.minZ, r.maxX, r.maxZ]], f = frameOf(r);
+  const turned = !!r.rects, ca = turned ? Math.cos(r.ang) : 1, sa = turned ? Math.sin(r.ang) : 0, ox = turned ? r.cx : 0, oz = turned ? r.cz : 0;
+  const seed = hash(r.look ?? r.bldg ?? 7), floor = r.floor ?? 0, fy = r.pad ?? floor, wallTop = r.top - (r.roof ? 0 : 0.3);
+  if (wallTop - floor < 2.6) return;
+  const cd = r.real ? condOf(r) : 0, stone = weathered(STONE, cd), foot = weathered(PLINTH, cd), rows = civicRows(r);
+  const runs = wallRuns(rects);
+  const onRun = (b, run, u, out, y0, h, w, d, c) => {
+    const lx = run.nz ? u : run.at + run.nx * out, lz = run.nz ? run.at + run.nz * out : u;
+    pushBox(b, { ang: r.ang || 0, ca, sa, cx: ox + lx * ca - lz * sa, cz: oz + lx * sa + lz * ca, hw: run.nz ? w / 2 : d / 2, hd: run.nz ? d / 2 : w / 2, y0, h }, c, 0);
+  };
+  const doors = (r.doors || []).map((d) => f.L(d.x, d.z));
+  for (const run of runs) {
+    // The course round the foot, open at each doorway.
+    let spans = [[run.a - 0.05, run.b + 0.05]];
+    const gaps = doors.filter(([lx, lz]) => (run.nz ? Math.abs(lz - run.at) < 0.5 && lx > run.a && lx < run.b : Math.abs(lx - run.at) < 0.5 && lz > run.a && lz < run.b)).map(([lx, lz]) => [(run.nz ? lx : lz) - 0.95, (run.nz ? lx : lz) + 0.95]);
+    for (const [g0, g1] of gaps) spans = spans.flatMap(([a, b]) => (g1 <= a || g0 >= b ? [[a, b]] : [[a, g0], [g1, b]].filter(([p, q]) => q - p > 0.1)));
+    for (const [a, b] of spans) onRun(buf, run, (a + b) / 2, 0.05, floor - 0.7, fy + 0.42 - (floor - 0.7), b - a, 0.1, foot);
+    if (rows.length > 1) onRun(buf, run, (run.a + run.b) / 2, 0.04, rows[1].y - 0.5, 0.2, run.len + 0.08, 0.08, stone);   // a stone band where the floor above is
+  }
+  // Somebody still keeps the place (a named one that is kept up): a light is on behind a window here and there after dark.
+  const kept = r.real && cd < 2 && !!r.name && (cd === 0 || (seed >>> 11) % 2 === 0);
+  for (const { run, u, y, h, k, board } of windowsOf(r, f, runs)) {
+    onRun(buf, run, u, 0.035, y - 0.14, h + 0.3, WIN.w + 0.32, 0.07, stone);          // the surround
+    if (board) {
+      const ply = boardsOf(k);
+      onRun(buf, run, u, 0.085, y - 0.04, h + 0.08, WIN.w + 0.1, 0.03, ply);
+      for (const yy of [y + h * 0.2, y + h * 0.72]) onRun(buf, run, u, 0.108, yy, 0.09, WIN.w + 0.2, 0.016, ply.map((v) => v * 0.8));
+    } else {
+      onRun(kept && (k >>> 9) % 4 === 0 ? litGlass : glass, run, u, 0.08, y, h, WIN.w, 0.03, PANE);
+      onRun(buf, run, u, 0.082, y, h, 0.05, 0.04, FRAME);                             // a mullion up the middle
+      for (const t of h > 1.6 ? [0.36, 0.68] : [0.64]) onRun(buf, run, u, 0.082, y + h * t, 0.05, WIN.w, 0.04, FRAME);   // and a bar across (two, in a tall one)
+    }
+    onRun(buf, run, u, 0.1, y - 0.22, 0.09, WIN.w + 0.5, 0.2, stone);                 // sill
+  }
+}
 export function roofPiece(buf, minX, minZ, maxX, maxZ, top, color, wall, ca, sa, cx, cz, low = false) {
   const o = low ? 0.5 : 0.4, x0 = minX - o, x1 = maxX + o, z0 = minZ - o, z1 = maxZ + o, y = top;
   // (low: the shallow metal roof of a warehouse or big shed)
@@ -584,7 +627,8 @@ export function buildChunkBuffers({ boxes, bldgs, homes = [], ownHouse = null })
     if (r.roof) pushRoof(r.type === 'barn' ? B.roof : B.shingles, r, roof, wall);
     if (r.type === 'home') pushHouseDetail(B.plain, B.panes, r, roof.map((v) => v * 0.8), B.litpanes);
     else if (r.type === 'warehouse') pushRoof(B.roof, r, roof, wall, true);
-    else if (r.type === 'building' || r.type === 'civic') pushFlatRoof(B.plain, r, wall);
+    else if ((r.type === 'building' || r.type === 'civic') && !r.roof) pushFlatRoof(B.plain, r, wall);   // (a hall under a pitched roof has eaves, not a parapet: the same as it is drawn from far off)
+    if (r.type === 'civic') pushCivicDetail(B.plain, B.panes, r, B.litpanes);
     if (r.front) pushStorefront(B.plain, B.panes, r, r.front, B.litpanes);
     pushOutside(B, r, { color: wall });
     // A floor on the building's level pad (real buildings; the others stand on town paving).

@@ -40,7 +40,7 @@ const roadFront = (r) => {
   return front;
 };
 /** A building's record as the chunk builder gets it. */
-const forDrawing = (r) => { const out = { ...r, yard: yardOf(r) }; if ((r.type === 'building' || r.type === 'civic') && r.top - (r.floor ?? 0) > 2.8) { const front = roadFront(r); if (front) out.front = front; } return out; };
+const forDrawing = (r) => { const out = { ...r, yard: yardOf(r) }; if (r.type === 'building' && r.top - (r.floor ?? 0) > 2.8) { const front = roadFront(r); if (front) out.front = front; } return out; };
 /** How far a point is from the edge of the nearest road (as shared/world.js measures it). */
 const roadEdge = (x, z) => {
   let best = Infinity;
@@ -194,6 +194,33 @@ test('a chimney stands against a gable end, clear of doors and windows, and rise
   }
   assert.ok(with_ / homes > 0.1 && with_ / homes < 0.3, `about two houses in nine have one (${with_} of ${homes})`);
   assert.ok(hearths >= Math.min(with_, 120) * 0.9, `and a fireplace indoors behind it (${hearths})`);
+});
+
+test('nothing is stood on the hearth: a house with a fireplace keeps the floor in front of it clear, and the fireplace is there', () => {
+  // (the furniture as the page hands it to the room builder: client/worldview.js furnitureOf)
+  const furnOf = (r) => map.grid.rect(r.minX, r.minZ, r.maxX, r.maxZ, [], true).filter((q) => q.type === 'furn' && q.bldg === r.bldg).map((q) => [...localRect(r, q).map((v) => +v.toFixed(2)), q.h, q.furn]);
+  let with_ = 0, furnished = 0, drawn = 0, tried = 0;
+  for (const r of byId.values()) {
+    if (r.type !== 'home' || !r.rects || !r.roof) continue;
+    const f = frameOf(r), ch = chimneyOf(r, f, wallRuns(f.rects));
+    if (!ch) continue;
+    with_++;
+    // The hearth: from the inside face of the chimney's wall 0.8 m into the room, a metre either side of its middle.
+    const n = ch.run.nx || ch.run.nz, a = ch.run.at - n * 0.3, b = ch.run.at - n * 1.1;
+    const box = ch.run.nx ? [Math.min(a, b), ch.u - 1, Math.max(a, b), ch.u + 1] : [ch.u - 1, Math.min(a, b), ch.u + 1, Math.max(a, b)];
+    const furn = furnOf(r);
+    if (furn.length) furnished++;
+    for (const [x0, z0, x1, z1, , kind] of furn) assert.ok(!(x0 < box[2] && x1 > box[0] && z0 < box[3] && z1 > box[1]), `a ${kind} stands on the hearth of the house at ${Math.round(r.cx)}, ${Math.round(r.cz)}`);
+    if (tried >= 150) continue;
+    tried++;
+    // Fitted out with its own furniture, the fireplace is drawn: brick on the room side of that wall.
+    const all = buildChunkBuffers({ boxes: [], bldgs: [{ ...forDrawing(r), furn }] });
+    let inside = 0;
+    for (let i = 0; all.brick && i < all.brick.pos.length; i += 3) { const [lx, lz] = f.L(all.brick.pos[i], all.brick.pos[i + 2]), out = ch.run.nz ? (lz - ch.run.at) * ch.run.nz : (lx - ch.run.at) * ch.run.nx; if (out < -0.3) inside++; }
+    if (inside) drawn++;
+  }
+  assert.ok(with_ > 500 && furnished > with_ * 0.8, `houses with a chimney: ${with_}, ${furnished} of them furnished`);
+  assert.ok(drawn >= tried * 0.9, `the fireplace is drawn in ${drawn} of ${tried} of them, furniture and all`);
 });
 
 test('boarded windows are boarded outside as they are inside: no glass, a sheet of plywood', () => {
