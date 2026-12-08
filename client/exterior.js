@@ -12,7 +12,7 @@
 // Each building's own number picks what it has, and its state (shared/bldg.js condOf: kept, worn or
 // derelict) is the same one its rooms and its paint show, so a place reads the same inside and out.
 import { hash, pushBox, pushQuad, pushBeam, frameOf, wallRuns } from './geo.js';
-import { styleOf, windowsOf, shopFront, chimneyOf, wallPanel, onWall, WIN, ART, ART_AT, artUV } from './interior.js';
+import { styleOf, windowsOf, shopFront, chimneyOf, wallPanel, onWall, shopArt, WIN, ART, ART_AT, artUV } from './interior.js';
 
 const TERRA = [0.62, 0.36, 0.25], LEAF = [[0.22, 0.38, 0.19], [0.28, 0.44, 0.2], [0.2, 0.34, 0.22]], DEAD = [0.46, 0.38, 0.24];
 const BLOOM = [[0.8, 0.35, 0.45], [0.88, 0.76, 0.3], [0.9, 0.88, 0.84], [0.72, 0.28, 0.26], [0.6, 0.45, 0.75]];
@@ -433,7 +433,7 @@ export function pushOutside(B, r, wall = null) {
   if (t === 'building') {
     // ---- a shop: what is stuck up in its glass, and the search team's mark on its boards
     if (sf && sfRun) {
-      const posters = ['bait', 'drinks', 'ice', 'ammo', 'prices'], got = new Set();
+      const posters = shopArt(r).glass, got = new Set();   // (what it deals in: interior.js)
       let marked = false, open = cd === 0 && !!r.name;
       sf.panes.forEach((pu, i) => {
         const u = sfC + sfS * pu, k = hash(s + i * 53);

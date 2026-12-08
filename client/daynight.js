@@ -29,7 +29,8 @@ export const LOOK = {
   sunHigh: 0xfff0d8, sunLow: 0xff9a48,     // the sun's colour high in the sky, and low on the horizon
   skyFill: 0.75,                           // light from the sky itself, by day
   skyTop: 0xb0caf0, bounce: 0x574d3c,      // its colour from above (blue: about twice as much blue as red, as open shade really is), and from below (off the ground)
-  env: 0.2,                                // the sky's reflection on things (glass, water, metal)
+  env: 0.2,                                // the sky's reflection on things (water, metal, paint)
+  glass: 0.055,                            // and in window glass, which is a mirror to it (client/worldview.js setGlassSky). Little of it: the sky low down is many times white, and at 0.15 a shop front was a row of pale panels
   exposure: 0.9, exposureNight: 1.3,       // how bright the picture is developed (eyes adjust at night)
   indoors: 0.3,                            // and how much brighter again under a roof (client/main.js)
   roomLamp: -0.25, roomLampDay: 0.5,       // a room with its lamps on: how much more (or less) of the room's fill it gets by night, and by day

@@ -9,7 +9,7 @@ import { createTerrain, biomeName, levelPads, padClaims, padDrop, padLevelAt, DE
 import { polyDist, lakeDepth, segDist, project, REAL_SIZE } from './geography.js';
 import RIVER from './data/river.json' with { type: 'json' };
 import EXTRA from './data/real-extra.json' with { type: 'json' };
-import { wallRuns, condOf, chimneyAt } from './bldg.js';
+import { wallRuns, condOf, chimneyAt, facingRun } from './bldg.js';
 import LOCALS from './data/locals.json' with { type: 'json' };
 export { WATER_LEVEL } from './terrain.js';
 
@@ -462,10 +462,10 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     const EPS = 0.05, runs = [];
     rects.forEach(([x0, z0, x1, z1], i) => {
       const sides = [
-        { side: 'n', along: 'x', at: z0, a: x0, b: x1, out: z0 - EPS },
-        { side: 's', along: 'x', at: z1, a: x0, b: x1, out: z1 + EPS },
-        { side: 'w', along: 'z', at: x0, a: z0, b: z1, out: x0 - EPS },
-        { side: 'e', along: 'z', at: x1, a: z0, b: z1, out: x1 + EPS },
+        { side: 'n', along: 'x', at: z0, a: x0, b: x1, out: z0 - EPS, nx: 0, nz: -1 },
+        { side: 's', along: 'x', at: z1, a: x0, b: x1, out: z1 + EPS, nx: 0, nz: 1 },
+        { side: 'w', along: 'z', at: x0, a: z0, b: z1, out: x0 - EPS, nx: -1, nz: 0 },
+        { side: 'e', along: 'z', at: x1, a: z0, b: z1, out: x1 + EPS, nx: 1, nz: 0 },
       ];
       for (const sd of sides) {
         let parts = [[sd.a, sd.b]];
@@ -488,9 +488,21 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     const spots = opts.level ? new Map(runs.map((r) => [r, doorSpots(opts.level, r.along === 'x', r.at, r.a, r.b, OUT[r.side][0] + OUT[r.side][1])])) : null;
     const anySpot = spots && [...spots.values()].some((l) => l.length);   // (none at all: its doors go where they would have)
     const fit = runs.filter((r) => r.len >= DOOR_W + 1.4 && (!anySpot || spots.get(r).length)).sort((p, q) => q.len - p.len);
+    // A shop (an ordinary building of the town, on a road): the wall of it that looks out on the road is
+    // its front, glass from end to end on the page (client/interior.js shopFront, which picks the wall by
+    // the same rule and from the same point of road: client/signs.js shopRoad). Its way in is in that
+    // wall, and the ladder up to its roof never is.
+    let frontRun = null;
+    if (type === 'building' && total > 2.8) {
+      const mx = (bb.minX + bb.maxX) / 2, mz = (bb.minZ + bb.maxZ) / 2;
+      let rd = 60, rp = null;
+      for (const sg of roadGrid.near(mx, mz, 60)) { const hit = segDist(mx, mz, sg.x1, sg.z1, sg.x2, sg.z2); if (hit.d < rd) { rd = hit.d; rp = [sg.x1 + (sg.x2 - sg.x1) * hit.t - cx, sg.z1 + (sg.z2 - sg.z1) * hit.t - cz]; } }
+      if (rp) frontRun = facingRun(runs, rp[0] * ca + rp[1] * sa, -rp[0] * sa + rp[1] * ca);
+    }
     const doorRuns = new Set();
     if (fit.length) {
-      doorRuns.add(fit[Math.floor(rand() * Math.min(2, fit.length))]);
+      const any = fit[Math.floor(rand() * Math.min(2, fit.length))];   // (drawn either way: the numbers after it are the same ones)
+      doorRuns.add(frontRun && fit.includes(frontRun) ? frontRun : any);
       if (area >= 100) { const other = fit.find((r) => !doorRuns.has(r) && ![...doorRuns].some((d) => d.side === r.side)); if (other) doorRuns.add(other); }
     }
     const doorAt = [], doorL = [];   // each doorway: [along, centre], and its point, in the building's frame
@@ -547,7 +559,8 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     }
     // A flat roof: a ladder up to it, on the longest wall without a door (the back or a side).
     if (opts.ladder) {
-      const r = runs.filter((q) => !doorRuns.has(q) && q.len >= 3).sort((p, q) => q.len - p.len)[0];
+      const bare = runs.filter((q) => !doorRuns.has(q) && q.len >= 3).sort((p, q) => q.len - p.len);
+      const r = bare.find((q) => q !== frontRun) || bare[0];   // (never up a shop's glass front, while it has another wall to go up)
       if (r) {
         const m = (r.a + r.b) / 2, [ox, oz] = OUT[r.side], D = 0.22;   // out from the wall, just clear of it
         const lx = r.along === 'x' ? m : r.at + ox * (D / 2 + 0.03), lz = r.along === 'x' ? r.at + oz * (D / 2 + 0.03) : m;
@@ -1586,8 +1599,9 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     if (!b || Math.hypot(b.cx - x, b.cz - z) > 40) continue;
     b.name = sh.name; b.shop = sh.kind;
     const door = frontDoor(b);
-    // The counter between the door and the keeper, and a gun rack on the wall behind him.
-    const ox = door.out[0], oz = door.out[1], ang = Math.atan2(oz, ox) + Math.PI / 2, fy = b.floor + 0.3;
+    // The counter between the door and the keeper, and a gun rack behind him. (They stand on the room's
+    // floor: a real building's is its pad, a step above the foot of its walls.)
+    const ox = door.out[0], oz = door.out[1], ang = Math.atan2(oz, ox) + Math.PI / 2, fy = b.pad ?? b.floor + 0.3;
     const at = (d, side = 0) => [door.x - ox * d - oz * side, door.z - oz * d + ox * side];
     { const [cx, cz] = at(2.2); const c = orientedBox(cx, cz, 1.6, 0.35, ang, { id: boxes.length, h: 1.0, y0: fy, type: 'counter' }); boxes.push(c); grid.insert(c); }
     { const [cx, cz] = at(5.2); const r = orientedBox(cx, cz, 1.8, 0.15, ang, { id: boxes.length, h: 2.0, y0: fy, type: 'rack' }); boxes.push(r); grid.insert(r); }

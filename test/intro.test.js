@@ -64,20 +64,24 @@ test('intro mission: a new player is walked through the first steps, paid for ea
   t.after(() => proc.kill('SIGTERM'));
   await new Promise((r) => proc.stdout.on('data', (d) => { if (String(d).includes('Deadzone server')) r(); }));
 
-  // A brand-new player deploys at a town: the first job starts, from that town's Contact.
+  // A brand-new player deploys at a town: the first job starts, from that town's Contact. (A town drop
+  // lands you outside the Contact's door, as often as not near enough to have found them as you land:
+  // then that step is done, and paid for, at once.)
   let c = await conn('Rookie', null);
   await until(() => c.welcome);
   c.send({ t: 'deploy', kind: 'town', id: 0 });
-  await until(() => c.you?.tut && step(c) === 0);
+  await until(() => c.you?.tut && step(c) <= 1);
   const tut0 = c.you.tut, ct = map.contacts.find((q) => q.name === tut0.contact);
   assert.ok(ct, 'it names the Contact');
-  assert.ok(tut0.target && Math.hypot(tut0.target.x - ct.x, tut0.target.z - ct.z) < 2, 'the marker is on the Contact');
-  const xp0 = c.you.xp;
 
-  // 1. Walk to the Contact.
-  await c.tp(ct.x + 6, ct.z);
-  await until(() => step(c) === 1, 5000);
-  assert.ok(c.you.xp > xp0, 'paid for the step');
+  // 1. Walk to the Contact (the marker shows the way).
+  if (step(c) === 0) {
+    assert.ok(tut0.target && Math.hypot(tut0.target.x - ct.x, tut0.target.z - ct.z) < 2, 'the marker is on the Contact');
+    const xp0 = c.you.xp;
+    await c.tp(ct.x + 6, ct.z);
+    await until(() => step(c) === 1, 5000);
+    assert.ok(c.you.xp > xp0, 'paid for the step');
+  } else assert.ok(c.you.xp > 0, 'paid for the step, found on landing');
 
   // 2. Pick up the loot the marker points at.
   const lt = await until(() => c.you.tut.target);
@@ -146,5 +150,7 @@ test('intro mission: a new player is walked through the first steps, paid for ea
   await until(() => c.you.tut.done && c.you.tut.skipped);
   c.send({ t: 'tut', action: 'start' });
   await until(() => c.you.tut && !c.you.tut.done && step(c) === 0);
+  { const tg = await until(() => c.you.tut.target), k = map.contacts.find((q) => q.name === c.you.tut.contact);   // (from home, a long way off: the marker shows the way)
+    assert.ok(k && Math.hypot(tg.x - k.x, tg.z - k.z) < 2, 'the marker is on the Contact'); }
   await c.close();
 });

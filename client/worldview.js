@@ -115,6 +115,14 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
     if (!buildingsIn.has(k)) buildingsIn.set(k, []);
     buildingsIn.get(k).push(r);
   }
+  // A trader's own shop is fitted out as what it is (shopfit.js): what stands in Lamar's is drawn as a
+  // pawn shop's stock. (Marked on its furniture here, for whoever draws the chunk each piece is in.)
+  for (const sh of map.shops || []) {
+    const r = map.buildings[sh.building];
+    if (!r) continue;
+    r.trades = [sh.kind];   // (what is stuck up in its glass and on its walls: interior.js shopArt)
+    for (const b of map.grid.rect(r.minX, r.minZ, r.maxX, r.maxZ, [], true)) if (b.type === 'furn' && b.bldg === r.bldg) b.fit = sh.kind;
+  }
 
   // Claimable river shacks and fish camps are four plank walls in the map. They're drawn with a tin roof
   // on (for drawing only, like the pitched roofs of the real buildings), so one reads as a shack and
@@ -130,8 +138,11 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
   }
 
   const texturedMat = new THREE.MeshStandardMaterial({ map: windowTexture(), vertexColors: true, roughness: 0.9 });
-  // House windows: dark glass that catches the sky.
-  const paneMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.06, metalness: 0, envMapIntensity: 1.2 });
+  // Window glass: dark, and a mirror to the sky. (As plain glass it showed a twenty-fifth of a sky that is
+  // itself turned down to a fifth for everything else, which is nothing: every shop front was a black
+  // rectangle. So it is given the sky's picture as its own, at its own strength: setGlassSky, below.)
+  const GLASS = new THREE.Color(0.27, 0.36, 0.46);
+  const paneMat = new THREE.MeshStandardMaterial({ color: GLASS, roughness: 0.08, metalness: 1, envMapIntensity: 0 });
   // Walls in photo-scanned materials (Poly Haven, CC0): real brick, corrugated metal, weathered planks,
   // each with its normal map. The building's own colour tints them (a red barn, a white shed), half way.
   const wallTex = (name, rep) => { const t = new THREE.TextureLoader().load(`/textures/pbr/${name}.jpg`); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep, rep); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = mobile ? 2 : 4; return t; };
@@ -204,7 +215,7 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
   const skyGlassMat = new THREE.MeshBasicMaterial({ vertexColors: true });
   const INSIDE_NEAR = mobile ? 40 : 64;   // room detail (furniture, pictures, lamps) is drawn in chunks this near, in metres
   // Window glass with a lamp on behind it: the same dark glass by day, lit from within after dark.
-  const litPaneMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.06, metalness: 0, envMapIntensity: 1.2, emissive: new THREE.Color(1, 0.74, 0.42), emissiveIntensity: 0 });
+  const litPaneMat = new THREE.MeshStandardMaterial({ color: GLASS, roughness: 0.08, metalness: 1, envMapIntensity: 0, emissive: new THREE.Color(1, 0.74, 0.42), emissiveIntensity: 0 });
   // The inside of a steel building is its liner sheet: the same ribbed photo for its relief, painted
   // pale, and no metal to it (bare metal shows the sky, and a room has none to show: it went near black).
   const linerMat = paintOf('liner', metalMat.map, metalMat.normalMap, 0.18, { roughness: 0.78 }, 0.55);
@@ -1370,6 +1381,13 @@ vBlade = position.y;
     setPaved(fn) { pavedAt = fn; grassAt = null; grassJob = null; },
     /** A tree cut down to a stump, or grown back. */
     setFelled(t) { setTreeMatrix(t); },
+    /** What window glass shows of the sky: `sky`, the sky's picture as things reflect it (remade as the sun and the cloud move); `k`, how strongly (none of it by night). */
+    setGlassSky(sky, k) {
+      for (const m of [paneMat, litPaneMat]) {
+        if (m.envMap !== sky) { const first = !m.envMap; m.envMap = sky; if (first) m.needsUpdate = true; }
+        m.envMapIntensity = k;
+      }
+    },
     setOwnHouse(id) {
       if (id === ownHouseId) return;
       ownHouseId = id;

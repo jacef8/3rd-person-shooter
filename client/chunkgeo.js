@@ -5,6 +5,7 @@ import { hash, pick, newBuf, pushBox, frameOf, wallRuns } from './geo.js';
 import { styleOf, condOf, wallFinish, ceilingFinish, floorFinish, pushRooms, pushShackRoofFrame, windowsOf, civicRows, shopFront, WIN, PLY } from './interior.js';
 import { pushYard, pushOutside } from './exterior.js';
 import { pushCamp } from './camps.js';
+import { displayCase, gunWall, pawnFurniture } from './shopfit.js';
 export { hash, pick, newBuf, pushBox };
 
 export const CHUNK = 160;
@@ -245,6 +246,7 @@ export function pushFurniture(buf, b) {
   // A part `w` along by `d` deep, its centre `u` along and `v` out from the middle (back is -D/2).
   const P = (u, v, y0, h, w, d, c) => pushBox(buf, { ang, ca, sa, cx: cx + ca * u - sa * v, cz: cz + sa * u + ca * v, hw: w / 2, hd: d / 2, y0: y + y0, h }, c, 0, true);
   const wood = pick(WOODS), fab = pick(FABRICS, 2);
+  if (b.fit === 'pawn' && pawnFurniture(P, b, L, D, H, s)) return;   // (what stands in Lamar's: shopfit.js)
   switch (b.furn) {
     case 'bed': {   // L across the wall, D out into the room
       P(0, 0, 0, 0.32, L, D, wood);
@@ -601,6 +603,17 @@ export function albedoOf(col) {
  * galvanised sheet at a shallow pitch, overhanging the plank walls. For drawing only.
  */
 export const TIN_ROOFS = [[0.56, 0.55, 0.52], [0.52, 0.36, 0.26], [0.44, 0.46, 0.47], [0.46, 0.3, 0.22]];
+/**
+ * A trader's counter and the rack behind the keeper (shared/world.js shops: map boxes of their own, turned
+ * to the shop's door, the customer's side at -v): a display case with the till on it, and a wall of long guns.
+ */
+export function pushShopPiece(buf, b) {
+  const turned = b.ang !== undefined, ca = turned ? b.ca : 1, sa = turned ? b.sa : 0, ang = turned ? b.ang : 0;
+  const cx = turned ? b.cx : (b.minX + b.maxX) / 2, cz = turned ? b.cz : (b.minZ + b.maxZ) / 2, y = b.y0 || 0;
+  const L = turned ? b.hw * 2 : b.maxX - b.minX, D = turned ? b.hd * 2 : b.maxZ - b.minZ, s = hash((b.id | 0) + 977);
+  const P = (u, v, y0, h, w, d, c) => pushBox(buf, { ang, ca, sa, cx: cx + ca * u - sa * v, cz: cz + sa * u + ca * v, hw: w / 2, hd: d / 2, y0: y + y0, h }, c, 0, true);
+  if (b.type === 'counter') displayCase(P, L, D, b.h, s); else gunWall(P, L, D, b.h, s);
+}
 export const SHACK_RISE = 1.3, SHACK_EAVE = 0.5;   // (as roofPiece makes it for a 12 m shack: the camera is kept under it, client/worldview.js roofOver)
 export function pushHomeRoof(buf, h) {
   roofPiece(buf, h.minX, h.minZ, h.maxX, h.maxZ, h.top, pick(TIN_ROOFS, h.id), COLORS.plankwall, 1, 0, 0, 0, true);
@@ -612,6 +625,7 @@ export function buildChunkBuffers({ boxes, bldgs, homes = [], ownHouse = null })
   for (const b of boxes) {
     if (b.type === 'ladder') { pushLadder(B.plain, b); continue; }
     if (b.type === 'furn') { pushFurniture(B.furn, b); continue; }
+    if (b.type === 'counter' || b.type === 'rack') { pushShopPiece(B.furn, b); continue; }
     if (b.type === 'yard') { pushYard(B, b); continue; }
     if (b.type === 'encamp') { pushCamp(B, b); continue; }
     if (b.ramp && b.type === 'jetty') { pushSteps(B.planks, B.plain, b, COLORS.jetty); continue; }

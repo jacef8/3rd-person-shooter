@@ -30,6 +30,25 @@ export function wallRuns(rects) {
 }
 
 /**
+ * The wall of a building that looks out on a point (`lx`, `lz`: in the building's own frame; for a shop,
+ * the nearest of the road): of its outside walls (`runs`) of four metres and more with the point out in
+ * front of them, the longest that faces it squarely. One of `runs`, or null. A shop's glass front is on
+ * this wall (client/interior.js shopFront), and so is its way in (shared/world.js).
+ */
+export function facingRun(runs, lx, lz) {
+  let best = null, top = -Infinity;
+  for (const q of runs) {
+    if (q.len <= 4) continue;
+    const m = (q.a + q.b) / 2, wx = q.nx ? q.at : m, wz = q.nz ? q.at : m;
+    const dx = lx - wx, dz = lz - wz, out = dx * q.nx + dz * q.nz, dist = Math.hypot(dx, dz) || 1;
+    if (out < 1) continue;
+    const score = (out / dist) * Math.min(q.len, 14) - dist * 0.02;
+    if (score > top) { top = score; best = q; }
+  }
+  return best;
+}
+
+/**
  * A house's chimney, if it has one (two houses in nine): up the outside of a gable end of its biggest
  * piece, in the middle of that wall (under the ridge), with the fireplace behind it indoors. `rects` and
  * `doors` ([[x, z]], each doorway) in the building's own frame; `runs`: its outside walls (wallRuns).

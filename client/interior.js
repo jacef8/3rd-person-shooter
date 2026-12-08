@@ -11,7 +11,7 @@
 // All for drawing only (the walls and the furniture are what's solid). No three.js and no page here:
 // this runs on the worker that builds the near world as well as on the page (client/chunkgeo.js).
 import { hash, pushBox, pushQuad, pushBeam, frameOf, wallRuns } from './geo.js';
-import { wearOf, condOf, chimneyAt } from '../shared/bldg.js';
+import { wearOf, condOf, chimneyAt, facingRun } from '../shared/bldg.js';
 export { wearOf, condOf };
 
 export const WALL = 0.3;                                          // how thick a building's walls are (shared/world.js)
@@ -35,7 +35,7 @@ const BEAM = [0.48, 0.36, 0.25], DARK = [0.1, 0.1, 0.11], WHITE = [0.9, 0.9, 0.8
 // ---- pictures and signs: one sheet of them (painted on the page, client/roomtex.js), 8 across by 4 down.
 // Each: its name, how wide and high it hangs (metres), and its frame's colour (none: it is cut out of the
 // sheet by its own outline, like a clock or spray paint).
-export const ART_COLS = 8, ART_ROWS = 4;
+export const ART_COLS = 8, ART_ROWS = 5;
 const WOODF = [0.36, 0.25, 0.15], BLACKF = [0.1, 0.1, 0.1], GOLDF = [0.62, 0.5, 0.24], WHITEF = [0.88, 0.87, 0.83], METALF = [0.5, 0.52, 0.54];
 export const ART = [
   ['river', 0.9, 0.6, WOODF], ['pines', 0.6, 0.8, WOODF], ['swamp', 0.9, 0.6, GOLDF], ['gulf', 0.8, 0.55, WHITEF],
@@ -46,6 +46,8 @@ export const ART = [
   ['keepout', 0.6, 0.45, null], ['cork', 1.0, 0.7, WOODF], ['flag', 1.1, 0.6, null], ['map', 0.9, 0.9, BLACKF],
   ['notice', 0.45, 0.6, null], ['roadblock', 0.75, 0.5, METALF], ['portrait', 0.5, 0.65, GOLDF], ['diploma', 0.5, 0.4, BLACKF],
   ['caution', 0.6, 0.45, null], ['extinguisher', 0.3, 0.4, null], ['stillhere', 1.3, 0.8, null], ['searched', 1.0, 1.0, null],
+  ['special', 0.9, 0.45, null], ['service', 0.9, 0.45, null], ['walkins', 0.9, 0.4, null], ['hours', 0.5, 0.62, null],
+  ['sale', 0.9, 0.45, null], ['atm', 0.6, 0.35, null], ['pawn', 0.9, 0.45, null], ['cash', 0.6, 0.4, null],
 ];
 export const ART_AT = Object.fromEntries(ART.map((a, i) => [a[0], i]));
 /** Where a picture is on the sheet: [u0, v0, u1, v1] (v up). It fills its square as far as its shape lets it. */
@@ -62,6 +64,58 @@ export const ART_FOR = {
   warehouse: ['caution', 'notice', 'calendar', 'caution', 'cork'],
   barn: ['keepout', 'calendar', 'buck'],
 };
+
+/**
+ * What a business deals in, from how the county's list files it and what it is called
+ * (data/real/businesses.json): what it sticks up in its glass and on its walls goes by this, so that a
+ * sandwich shop is not selling live bait. 'other' where there is no telling. (Whole words of the listing,
+ * the first trade that has one: a retirement home is no tyre shop.)
+ */
+const TRADES = [
+  ['fuel', /_(gas|fueling|fuel|convenience|truck_stop)_/],
+  ['food', /_(restaurant|sandwich|pizza|pizzeria|coffee|bakery|ice_cream|shaved_ice|food|bar|grill|cafe|diner|deli|bbq|barbecue|kitchen|donuts?)_/],
+  ['clinic', /_(clinic|doctors?|dental|dentistry|dentist|medical|medicine|health|hospital|pharmacy|veterinarian|chiropractic|psychology|counseling|practice|rehabilitation|outpatient)_/],
+  ['office', /_(insurance|bank|credit_union|real_estate|realty|tax|financial|mortgage|lender|attorney|law|trusts|money_transfer|agency|consulting|engineering|software|office|title)_/],
+  ['outfit', /_(hunting|fishing|sporting|shooting|hardware|lumber|building_supply|farm_equipment|feed|pawn|guns?|tackle|outfitters)_/],
+  ['auto', /_(auto|automotive|tires?|car_rental|truck_rental|mechanic|towing|collision|muffler)_/],
+  ['salon', /_(salon|barber|spa|nails?|tanning|skin_care|beauty|groomer|hair)_/],
+  ['grocer', /_(grocery|supermarket|liquor|butcher|meat|farmers_market|smoke|bottled_water|produce)_/],
+  ['retail', /_(store|shop|shopping|boutique|flea_market|florist|flowers|antiques?|second_hand|mall|thrift|gifts)_/],
+];
+export function tradeOf(cat = '', name = '') {
+  for (const words of [cat, name]) {
+    const w = `_${String(words).toLowerCase().replace(/[^a-z]+/g, '_')}_`;
+    for (const [trade, re] of TRADES) if (re.test(w)) return trade;
+  }
+  return 'other';
+}
+// What each trade puts up: `glass`, in its front windows; `wall`, on the walls inside (with the clock, the
+// calendar and the notices any shop has).
+const TRADE_ART = {
+  fuel: { glass: ['drinks', 'ice', 'bait', 'atm', 'prices'], wall: ['drinks', 'ice', 'bait', 'atm', 'prices', 'bass'] },
+  food: { glass: ['special', 'drinks', 'hours'], wall: ['special', 'drinks', 'bass', 'river'] },
+  clinic: { glass: ['hours', 'walkins'], wall: ['hours', 'diploma', 'flowers', 'heron'] },
+  office: { glass: ['hours'], wall: ['hours', 'diploma', 'river', 'pines'] },
+  outfit: { glass: ['bait', 'ammo', 'ice', 'prices'], wall: ['bait', 'ammo', 'prices', 'bass', 'buck'] },
+  auto: { glass: ['service', 'hours'], wall: ['service', 'caution', 'prices'] },
+  salon: { glass: ['walkins', 'hours'], wall: ['walkins', 'mirror', 'flowers', 'diploma'] },
+  grocer: { glass: ['drinks', 'ice', 'sale', 'prices'], wall: ['drinks', 'ice', 'sale', 'prices'] },
+  retail: { glass: ['sale', 'hours'], wall: ['sale', 'hours'] },
+  pawn: { glass: ['pawn', 'ammo', 'cash'], wall: ['pawn', 'prices', 'buck', 'bass'] },   // (a trader's own shop: client/worldview.js. No card of hours: Lamar's is a real shop, and its hours are its own)
+  other: { glass: ['hours'], wall: ['hours'] },
+};
+const ANY_SHOP = ['cork', 'clock', 'calendar', 'notice', 'map', 'open', 'cash'];
+/**
+ * What a shop (`r`: its record; `r.trades`: what the businesses in it deal in, by the county's list)
+ * puts up in its glass and on its walls. A shop nobody has a name for is a country store: bait, ice,
+ * cold drinks and shells.
+ */
+export function shopArt(r) {
+  const trades = (r.trades || []).filter((t) => TRADE_ART[t]);
+  if (!trades.length) return { glass: ['bait', 'drinks', 'ice', 'ammo', 'prices'], wall: ART_FOR.building };
+  const uniq = (a) => [...new Set(a)];
+  return { glass: uniq(trades.flatMap((t) => TRADE_ART[t].glass)), wall: uniq(trades.flatMap((t) => TRADE_ART[t].wall)).concat(ANY_SHOP) };
+}
 
 const bits = (s, k) => ((s >>> k) & 255) / 255;
 /**
@@ -292,17 +346,11 @@ export function windowsOf(r, f, runs) {
 export function shopFront(r, f, toward) {
   const [lx, lz] = f.L(toward.x, toward.z);
   // An outside wall (never the seam where two pieces of the building meet: there is no wall there), four
-  // metres of it or more, with the road out in front: the longest that faces the road squarely.
-  let best = null;
-  for (const q of wallRuns(f.rects)) {
-    if (q.len <= 4) continue;
-    const m = (q.a + q.b) / 2, wx = q.nx ? q.at : m, wz = q.nz ? q.at : m;
-    const dx = lx - wx, dz = lz - wz, out = dx * q.nx + dz * q.nz, dist = Math.hypot(dx, dz) || 1;
-    if (out < 1) continue;
-    const score = (out / dist) * Math.min(q.len, 14) - dist * 0.02;
-    if (!best || score > best.score) best = { score, nx: q.nx, nz: q.nz, wx, wz, len: q.len, ux: q.nz, uz: -q.nx };
-  }
-  if (!best) return null;
+  // metres of it or more, with the road out in front: the longest that faces the road squarely. (The
+  // map puts the shop's door in the same wall, by the same rule: shared/bldg.js facingRun.)
+  const q = facingRun(wallRuns(f.rects), lx, lz);
+  if (!q) return null;
+  const qm = (q.a + q.b) / 2, best = { nx: q.nx, nz: q.nz, wx: q.nx ? q.at : qm, wz: q.nz ? q.at : qm, len: q.len, ux: q.nz, uz: -q.nx };
   const floor = r.floor ?? 0, real = r.pad !== undefined, front = Math.min(best.len - 1.2, Math.max(4, best.len * 0.7));
   // The glass stands on a bulkhead, knee high above the floor inside (a real building's floor is a step or two above the ground).
   const y0 = real ? r.pad + 0.45 : floor + 0.5, gh = Math.min(real ? 2.0 : 2.3, r.top - y0 - 0.7);
@@ -688,7 +736,7 @@ export function pushRooms(B, r) {
   }
 
   // ---- pictures and signs on the free stretches of wall
-  const pool = ART_FOR[t] || ART_FOR.building, chance = [0.75, 0.5, 0.3][st.cond];
+  const pool = t === 'building' ? shopArt(r).wall : ART_FOR[t] || ART_FOR.building, chance = [0.75, 0.5, 0.3][st.cond];
   for (const run of runs) {
     let spans = [[run.a + 0.4, run.b - 0.4]];
     for (const du of doorsOn(run)) spans = cut(spans, du - 1.3, du + 1.3);

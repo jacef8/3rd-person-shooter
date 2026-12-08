@@ -204,6 +204,22 @@ const PAINT = {
     });
   },
   open(g, w, h) { board(g, w, h, '#b5281f', '#f6f1e4'); label(g, 'OPEN', w / 2, h * 0.53, h * 0.62, '#f6f1e4', w * 0.76); },
+  special(g, w, h) { board(g, w, h, '#f4ecd6', '#7a2a1c'); label(g, "TODAY'S SPECIAL", w / 2, h * 0.38, h * 0.34, '#7a2a1c', w * 0.86); label(g, 'PLATE LUNCH  ·  SWEET TEA  ·  PIE', w / 2, h * 0.76, h * 0.16, '#2f4a2c', w * 0.84); },
+  service(g, w, h) { board(g, w, h, '#f2c21a', '#16181c'); label(g, 'OIL  ·  TIRES  ·  BRAKES', w / 2, h * 0.4, h * 0.34, '#16181c', w * 0.86); label(g, 'NO APPOINTMENT NEEDED', w / 2, h * 0.77, h * 0.16, '#16181c', w * 0.8); },
+  walkins(g, w, h) { board(g, w, h, '#f6f2ea', '#5a2050'); label(g, 'WALK-INS', w / 2, h * 0.38, h * 0.42, '#5a2050', w * 0.8); label(g, 'WELCOME', w / 2, h * 0.78, h * 0.2, '#2c2c30', w * 0.6); },
+  hours(g, w, h) {   // the card in the door: when it kept its hours
+    board(g, w, h, '#f7f5ee', '#1d2430'); label(g, 'HOURS', w / 2, h * 0.14, h * 0.13, '#1d2430', w * 0.7);
+    g.fillStyle = '#1d2430'; g.fillRect(w * 0.12, h * 0.235, w * 0.76, Math.max(1, h * 0.012));
+    [['MON - FRI', '8 - 5'], ['SATURDAY', '8 - 12'], ['SUNDAY', 'CLOSED']].forEach(([d, t], i) => {
+      const y = h * (0.38 + i * 0.19);
+      g.font = `${Math.max(5, h * 0.085)}px ${FONT}`; g.textBaseline = 'middle';
+      g.textAlign = 'left'; g.fillStyle = '#2a2d33'; g.fillText(d, w * 0.12, y, w * 0.46); g.textAlign = 'right'; g.fillStyle = i === 2 ? '#b5281f' : '#2a2d33'; g.fillText(t, w * 0.88, y, w * 0.32);
+    });
+  },
+  sale(g, w, h) { board(g, w, h, '#c9261d', '#f8e24a'); label(g, 'SALE', w / 2, h * 0.42, h * 0.52, '#f8e24a', w * 0.7); label(g, 'ALL MARKED DOWN', w / 2, h * 0.8, h * 0.16, '#ffffff', w * 0.8); },
+  atm(g, w, h) { board(g, w, h, '#1f5f3a', '#f1f4ee'); label(g, 'ATM', w / 2, h * 0.4, h * 0.5, '#f1f4ee', w * 0.6); label(g, 'INSIDE', w / 2, h * 0.8, h * 0.2, '#cfe4d4', w * 0.5); },
+  cash(g, w, h) { board(g, w, h, '#b99a6b', '#8a7048'); label(g, 'CASH ONLY', w / 2, h * 0.4, h * 0.36, '#15130f', w * 0.82); label(g, 'NO CARDS  ·  NO CHECKS', w / 2, h * 0.78, h * 0.15, '#15130f', w * 0.76); },   // (marker on a box flap: the card machines went with the power)
+  pawn(g, w, h) { board(g, w, h, '#14171c', '#e0b23a'); label(g, 'BUY  ·  SELL  ·  PAWN', w / 2, h * 0.4, h * 0.36, '#e0b23a', w * 0.86); label(g, 'GUNS  ·  TOOLS  ·  JEWELRY', w / 2, h * 0.77, h * 0.16, '#f1efe8', w * 0.8); },
   keepout(g, w, h) { board(g, w, h, '#e8731c', '#111'); label(g, 'POSTED', w / 2, h * 0.3, h * 0.3, '#111', w * 0.8); label(g, 'KEEP OUT', w / 2, h * 0.68, h * 0.3, '#111', w * 0.84); },
   cork(g, w, h, r) {   // a notice board
     g.fillStyle = '#b08a56'; g.fillRect(0, 0, w, h);

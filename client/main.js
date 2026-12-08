@@ -178,9 +178,15 @@ const postQuality = (mode) => {
   return POST_STEPS[Math.min(want, perf.cap)];
 };
 let post = null;
+// (What a frame sends to the graphics chip is counted over all of it - the shadows, the far landscape,
+// the near world, the finish - and the heaviest frame of each 15 s goes in the perf report.)
+renderer.info.autoReset = false;
 function renderWorld() {
   post ??= createPost(renderer, scene, camera, drawWorld);
+  renderer.info.reset();
   post.render();
+  const n = renderer.info.render;
+  if (n.triangles > (perf.tris || 0)) { perf.tris = n.triangles; perf.calls = n.calls; }
 }
 function drawWorld() {
   renderer.clear();
@@ -6390,12 +6396,13 @@ function perfReport(now, ms) {
     t: 'perf', fps: Math.round(1000 / (q(0.5) || 16.7)), ms50: Math.round(q(0.5)), ms90: Math.round(q(0.9)), worst: Math.round(f[f.length - 1] || 0), slow: r.slow,
     game: +mid(perf.cpu).toFixed(1), draw: +mid(perf.draw).toFixed(1), gfx: gfxMode, eased: [perf.cap < 2 && 'post', perf.ratioCap && 'sharp', perf.grassCut && 'grass', perf.noShadows && 'shadows'].filter(Boolean).join(','),
     px: `${renderer.domElement.width}x${renderer.domElement.height}`, css: `${innerWidth}x${innerHeight}@${devicePixelRatio}`, chip: GPU_NAME.replace(/^ANGLE \(|\)$/g, '').slice(0, 70),
-    app: /DeadzoneApp/.test(navigator.userAgent) ? 'tv-app' : MOBILE ? 'phone' : 'browser', low: LOW_POWER, input: state.inputMode, map: !!state.mapOpen, calls: renderer.info.render.calls, tris: renderer.info.render.triangles,
+    app: /DeadzoneApp/.test(navigator.userAgent) ? 'tv-app' : MOBILE ? 'phone' : 'browser', low: LOW_POWER, input: state.inputMode, map: !!state.mapOpen, calls: perf.calls || 0, tris: Math.round(perf.tris || 0),
     // The jobs that took longest at once (worst ms / total ms over the 15 s), and JS memory if known.
     jobs: Object.entries(PT.s).sort((a, b) => b[1][1] - a[1][1]).slice(0, 7).map(([k, [sum, mx]]) => `${k}:${Math.round(mx)}/${Math.round(sum)}`).join(' '),
     heap: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : 0,
   });
   PT.s = {};
+  perf.tris = perf.calls = 0;
   Object.assign(r, { at: now, frames: [], slow: 0 });
 }
 function perfWatch(now, ms) {
@@ -6768,6 +6775,7 @@ function frame(now) {
     const inK = (1 - state.skyIn) / 0.75, nightK = state.env.state.night;
     renderer.toneMappingExposure *= 1 + LOOK.indoors * inK * (1 - nightK);
     scene.environmentIntensity = LOOK.env * state.skyIn * state.skyIn * (1 - state.env.state.night) * (1 - Math.min(0.6, state.env.state.fog * 40));   // (the sky model is bright: it holds the sun too. Squared: a sixteenth of it reaches into a room, where it turned white walls blue)
+    if (scene.environment) state.view.setGlassSky(scene.environment, LOOK.glass * (1 - nightK) * (1 - Math.min(0.6, state.env.state.fog * 40)));
     hemi.intensity *= scene.environment ? 0.8 + 0.2 * state.env.state.night : 1;
     // And the room has its own light in place of the sky's: the day's (or the moon's) bounced round it
     // off walls and floor. A good deal of it, nearer white than the sky's blue, and coming up from below

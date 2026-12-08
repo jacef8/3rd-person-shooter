@@ -13,6 +13,7 @@ import { buildWreck } from '/ridemodels.js';
 import { BOATS } from '/shared/boats.js';
 import { orientedBox, insideBuilding } from '/shared/world.js';
 import { hangNames, signName, postOf, postSpot, boxFrame, BOARD } from '/signs.js';
+import { tradeOf } from '/interior.js';
 
 const CELL = 160, RANGE = 420, CAR_SEE = 190;
 // Colours for well-known names (background, text, a stripe), else by kind of business.
@@ -44,6 +45,8 @@ const styleOf = (name, cat) => {
   for (const [re, bg, fg] of BY_KIND) if (re.test(cat)) return { bg, fg, stripe: null };
   return { bg: '#1d2430', fg: '#ffffff', stripe: null };
 };
+/** Under a filling station's canopy (13 m by 8): its middle, its four posts, and round its edge. [along it, across it] */
+const CANOPY_PTS = [[0, 0], [-4.5, -2.5], [4.5, -2.5], [-4.5, 2.5], [4.5, 2.5], [-6.5, 0], [6.5, 0], [0, -4], [0, 4], [-6.5, -4], [6.5, -4], [-6.5, 4], [6.5, 4]];
 const isGas = (cat, name) => /gas_station|fueling/.test(cat) || /chevron|exxon|\bbp\b|shell|marathon|texaco|citgo|sunoco/i.test(name);
 const wantsParking = (cat) => /store|grocery|market|restaurant|food|sandwich|gas|fuel|pharmacy|bank|hardware|auto|shop|discount|motel|cafe/i.test(cat);
 const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
@@ -214,6 +217,35 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
     return best;
   };
   const roadClear = (x, z, gap) => { const n = nearestRoad(x, z, 30); return !n || n.d > (n.r.width || 8) / 2 + gap; };
+  /**
+   * Where a filling station's canopy stands, for the front of its building (`w`: its wall, as signs.js gives
+   * it): out front, where there is room between the building and the road; where the road runs by the
+   * door, at one end of the building instead (level with its front or back from it, end on to the road
+   * where that is what fits): the first place with nothing solid, no road and no other station's canopy
+   * (`taken`) under any corner of it. { x, z, turned, beside }, or null with nowhere (`frontOnly`: out front
+   * or nowhere). A filling station with no pumps is no filling station.
+   */
+  const canopySpot = (w, taken = [], frontOnly = false) => {
+    const { x: fx, z: fz, nx, nz, half: along } = w, ux = -nz, uz = nx, S1 = along + 11, S2 = along + 8.5;
+    const free = (qx, qz) => taken.every((c) => Math.hypot(c.x - qx, c.z - qz) > 17);
+    const fits = (qx, qz, turned) => {
+      if (!free(qx, qz) || !roadClear(qx, qz, 3)) return false;
+      for (const [a0, o0] of CANOPY_PTS) {
+        const a = turned ? o0 : a0, o = turned ? a0 : o0, px = qx + ux * a + nx * o, pz = qz + uz * a + nz * o;
+        if (solidAt(px, pz, 1) || !roadClear(px, pz, 0.6)) return false;
+      }
+      return true;
+    };
+    const at = (a, o, turned) => ({ x: fx + ux * a + nx * o, z: fz + uz * a + nz * o, turned, beside: a !== 0 });
+    const front = at(0, 10, 0);
+    if (!solidAt(front.x, front.z, 2) && roadClear(front.x, front.z, 3) && free(front.x, front.z)) return front;
+    if (frontOnly) return null;
+    for (const [a, o, t] of [[0, 8, 0], [S1, 5, 0], [-S1, 5, 0], [S1, 1, 0], [-S1, 1, 0], [S1, -4, 0], [-S1, -4, 0], [S1, 9, 0], [-S1, 9, 0], [S2, 7, 1], [-S2, 7, 1], [S2, 2, 1], [-S2, 2, 1], [S2, -4, 1], [-S2, -4, 1], [S1, -9, 0], [-S1, -9, 0]]) {
+      const c = at(a, o, t);
+      if (fits(c.x, c.z, t)) return c;
+    }
+    return null;
+  };
   const inTown = (x, z) => (map.terrain.hasCover ? map.terrain.cover(x, z) === COVER.town : map.towns.some((t) => x > t.rect.minX && x < t.rect.maxX && z > t.rect.minZ && z < t.rect.maxZ));
 
   // Which building each business is in, and where on it its name hangs (signs.js): on a wall that faces the
@@ -229,6 +261,9 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
   {
     const all = [...biz.values()].flat(), firsts = new Map();
     for (const [r, marks] of hangNames(map, all)) r.boards = marks;
+    // What the businesses in a building deal in goes with its record too (interior.js shopArt: what is
+    // stuck up in its glass and on its walls fits them).
+    for (const bz of all) if (bz.rec) { const t = tradeOf(bz.cat, bz.name); if (!(bz.rec.trades ||= []).includes(t)) { bz.rec.trades.push(t); bz.rec.trades.sort(); } }
     for (const bz of all) {
       if (!bz.rec || bz.board === false) continue;
       if (!firsts.has(bz.rec)) firsts.set(bz.rec, {});
@@ -237,6 +272,9 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
       if (isGas(bz.cat, bz.name)) first('pumps'); else if (wantsParking(bz.cat)) first('cars');
     }
     for (const o of firsts.values()) { o.lot.lot = o.pumps ? 2 : 1; if (o.pumps) o.pumps.pumps = true; if (o.cars) o.cars.cars = true; }
+    // Where each station's canopy stands: picked here, the stations in the order of their names, each clear of the ones before it (two stand side by side in Blountstown).
+    const taken = [];
+    for (const bz of all.filter((q) => q.pumps && q.wall).sort((p, q) => (p.name < q.name ? -1 : p.name > q.name ? 1 : p.x - q.x || p.z - q.z))) { bz.canopy = canopySpot(bz.wall, taken); if (bz.canopy) taken.push(bz.canopy); }
   }
   /** A real building's footprint as a box in its own frame (round all its pieces): its middle, half its size each way, how it is turned. */
   const footOf = (r) => {
@@ -337,10 +375,20 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
         }
         if (fore === 1 && depth >= 8) for (let k = -Math.floor(wideL / 3); k <= Math.floor(wideL / 3); k++) stripes.push([fx + ux * (k * 3 + 1.5) + nx * 4.5, fz + uz * (k * 3 + 1.5) + nz * 4.5, Math.atan2(nx, nz)]);
       }
+      let canopy = null;   // where its canopy stands: [x, z, half its size along the front, half its size out from it]
       if (pumps) {
-        const gx = fx + nx * 10, gz = fz + nz * 10, gy = ground(gx, gz);
-        if (!solidAt(gx, gz, 2) && roadClear(gx, gz, 3)) {
-          const can = new THREE.Group(); can.position.set(gx, gy, gz); can.rotation.y = Math.atan2(nx, nz); detail(can);
+        // The canopy and its pumps (canopySpot: out front, or at one end of the building where the road runs by its door).
+        const spot = bz.canopy !== undefined ? bz.canopy : canopySpot({ x: fx, z: fz, nx, nz, half: along }, [], true);
+        if (spot) {
+          const { x: gx, z: gz, turned } = spot, gy = ground(gx, gz), yaw = Math.atan2(nx, nz) + (turned ? Math.PI / 2 : 0);
+          const hw = turned ? 5 : 7.5, hd = turned ? 7.5 : 5;
+          canopy = [gx, gz, hw, hd];
+          if (spot.beside && fore) {   // (beside the building: paved under it too)
+            const c0 = [gx - ux * hw - nx * hd, gz - uz * hw - nz * hd];
+            drape(lot, ground, c0, [ux, uz], [nx, nz], hw * 2, hd * 2, 2.5, floorsIn([c0, [c0[0] + ux * hw * 2, c0[1] + uz * hw * 2], [c0[0] + nx * hd * 2, c0[1] + nz * hd * 2], [gx + ux * hw + nx * hd, gz + uz * hw + nz * hd]]));
+            paved.push([gx, gz, ux, uz, nx, nz, -hw, hw, -hd, hd]);
+          }
+          const can = new THREE.Group(); can.position.set(gx, gy, gz); can.rotation.y = yaw; detail(can);
           const roof = new THREE.Mesh(GEO.box, MAT.canopy); roof.scale.set(13, 0.7, 8); roof.position.y = 5.1; can.add(roof);
           const bandMat = M(new THREE.Color(st.stripe || st.bg).getHex(), { roughness: 0.5 }); bandMat.userData.cellOwn = true;
           const band = new THREE.Mesh(GEO.box, bandMat); band.scale.set(13.05, 0.32, 8.05); band.position.y = 5.0; can.add(band);
@@ -350,12 +398,24 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
             for (const pz of [-1.1, 1.1]) { const pu = new THREE.Mesh(GEO.box, MAT.pump); pu.scale.set(0.6, 1.6, 0.5); pu.position.set(px, 1.05, pz); can.add(pu); }
           }
           can.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-          if (seed % 3) park(gx + ux * 1.6, gz + uz * 1.6, Math.atan2(nx, nz) + Math.PI / 2, seed);
+          if (seed % 3) park(gx + (turned ? nx : ux) * 1.6, gz + (turned ? nz : uz) * 1.6, yaw + Math.PI / 2, seed);
         }
-        // The tall sign by the road.
+        // The tall sign by the road. (Never in front of the shop itself: where the road runs close by the
+        // building, that spot is its doorstep, and the sign goes to the near end of its front instead.)
         if (road) {
-          const px = road.x + (fx - road.x) * Math.min(1, ((road.r.width || 8) / 2 + 3) / Math.max(1, road.d)), pz = road.z + (fz - road.z) * Math.min(1, ((road.r.width || 8) / 2 + 3) / Math.max(1, road.d));
-          if (!solidAt(px, pz, 0.8)) {
+          let px = road.x + (fx - road.x) * Math.min(1, ((road.r.width || 8) / 2 + 3) / Math.max(1, road.d)), pz = road.z + (fz - road.z) * Math.min(1, ((road.r.width || 8) / 2 + 3) / Math.max(1, road.d));
+          const a = (px - fx) * ux + (pz - fz) * uz, out = (px - fx) * nx + (pz - fz) * nz;
+          const under = (qx, qz) => canopy && Math.abs((qx - canopy[0]) * ux + (qz - canopy[1]) * uz) < canopy[2] && Math.abs((qx - canopy[0]) * nx + (qz - canopy[1]) * nz) < canopy[3];   // (not up through its own canopy)
+          let ok = !solidAt(px, pz, 0.8) && !under(px, pz);
+          if ((Math.abs(a) < along + 1.5 && out < 7) || under(px, pz)) {
+            ok = false;
+            for (const side of a < 0 ? [-1, 1] : [1, -1]) {
+              const qx = fx + ux * side * (along + 2.2) + nx * Math.max(out, 2), qz = fz + uz * side * (along + 2.2) + nz * Math.max(out, 2);
+              if (solidAt(qx, qz, 0.8) || !roadClear(qx, qz, 1.2) || under(qx, qz)) continue;
+              px = qx; pz = qz; ok = true; break;
+            }
+          }
+          if (ok) {
             const py = ground(px, pz), pm = signMat(signTexture(bz.name, st, 'REGULAR  ·  DIESEL'));
             pm.emissiveIntensity = 0.3;
             const pole = detail(new THREE.Mesh(GEO.box, MAT.pole)); pole.scale.set(0.3, 6.5, 0.3); pole.position.set(px, py + 3.25, pz);

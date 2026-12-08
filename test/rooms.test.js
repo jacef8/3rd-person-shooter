@@ -11,7 +11,7 @@ import { withCounty } from '../shared/county.js';
 import { buildChunkBuffers, CHUNK, CHUNK_BUFS, isChunkBox, paint } from '../client/chunkgeo.js';
 import { project } from '../shared/geography.js';
 import { newBuf, frameOf, wallRuns, roadPoint } from '../client/geo.js';
-import { styleOf, condOf, roomRuns, wallPanel, shopFront, windowsOf, chimneyOf, civicRows, signBand, signBoards, nameBands, boardsAlong, WIN, ART, ART_AT, ART_FOR, ART_COLS, ART_ROWS, artUV } from '../client/interior.js';
+import { styleOf, condOf, roomRuns, wallPanel, shopFront, windowsOf, chimneyOf, civicRows, signBand, signBoards, nameBands, boardsAlong, WIN, ART, ART_AT, ART_FOR, ART_COLS, ART_ROWS, artUV, tradeOf, shopArt } from '../client/interior.js';
 import * as signs from '../client/signs.js';
 const { hangNames, shopRoad, signName, postOf, BOARD } = signs;
 
@@ -75,6 +75,29 @@ test('every picture a room can hang is on the sheet, in its own square, in its o
     assert.ok(near(((u1 - u0) * ART_COLS) / ((v1 - v0) * ART_ROWS), w / h, 1e-6), `${name} is drawn in the shape it hangs in`);
   });
   for (const [type, pool] of Object.entries(ART_FOR)) for (const name of pool) assert.ok(name in ART_AT, `${type} rooms hang "${name}", which is on the sheet`);
+});
+
+test('what a shop sticks up in its glass and on its walls fits what it deals in', () => {
+  // By the business's kind first, then by its name; by whole words (a retirement home is not a tyre shop).
+  const cases = [['sandwich_shop', 'Subway', 'food'], ['gas_station', 'Exxon', 'fuel'], ['convenience_store', 'Express Lane', 'fuel'], ['retirement_home', 'Blountstown Health and Rehab Center', 'clinic'],
+    ['courier_and_delivery_service', 'UPS', 'other'], ['auto_insurance', 'Farm Bureau Insurance', 'office'], ['tire_dealer_and_repair', 'City Tire Company Inc.', 'auto'], ['beauty_salon', "Myrlene's Beauty Shop", 'salon'],
+    ['bank_or_credit_union', 'Centennial Bank', 'office'], ['pharmacy', 'Buy-Rite Drugs', 'clinic'], ['grocery_store', 'Piggly Wiggly', 'grocer'], ['hardware_store', 'Bristol Ace Hardware', 'outfit'],
+    ['fashion_boutique', 'Sassi Frass Boutique LLC', 'retail'], ['rv_park', 'River Landing RV Park', 'other'], ['', 'Knight\'s Kitchen', 'food'], ['', 'Somebody & Sons', 'other']];
+  for (const [cat, name, trade] of cases) assert.equal(tradeOf(cat, name), trade, `${name} (${cat})`);
+  const trades = [...new Set(cases.map((c) => c[2])), 'pawn'];
+  for (const t of trades) {
+    const { glass, wall } = shopArt({ trades: [t] });
+    assert.ok(glass.length && wall.length, `${t}: something to stick up`);
+    for (const name of [...glass, ...wall]) assert.ok(name in ART_AT, `${t} shops put up "${name}", which is on the sheet`);
+  }
+  // Nobody but a place that sells it advertises bait, and a sandwich shop's glass says nothing of ammunition.
+  for (const t of ['food', 'clinic', 'office', 'salon', 'retail', 'auto', 'other']) for (const name of ['bait', 'ammo']) assert.ok(!shopArt({ trades: [t] }).glass.includes(name), `${t}: no ${name}`);
+  assert.ok(shopArt({ trades: ['pawn'] }).glass.includes('pawn'), 'the pawn shop says what it is');
+  // Two businesses under one roof: both show; a building nobody is known to run keeps the country store's.
+  const both = shopArt({ trades: ['food', 'fuel'] });
+  assert.ok(both.glass.includes('special') && both.glass.includes('ice'));
+  assert.deepEqual(shopArt({}).glass, ['bait', 'drinks', 'ice', 'ammo', 'prices']);
+  assert.deepEqual(shopArt({ trades: ['contact'] }).glass, shopArt({}).glass, "a trader's post that is no shop of its own keeps them too");
 });
 
 test('a building is finished the same from its record and from any of its walls, and a kept place has its lamps on', () => {
@@ -373,8 +396,8 @@ test('the page\'s own modules import every sign helper they call (they load in n
   }
 });
 
-test('a shop\'s glass front never runs across a doorway, and is the same glass inside and out', () => {
-  let fronts = 0, withDoor = 0;
+test('a shop\'s glass front has its way in, never runs across a doorway or behind the roof ladder, and is the same glass inside and out', () => {
+  let fronts = 0, withDoor = 0, ladders = 0;
   for (const r of walkIn.filter((q) => q.type === 'building')) {
     const front = roadFront(r);
     if (!front) continue;
@@ -382,6 +405,8 @@ test('a shop\'s glass front never runs across a doorway, and is the same glass i
     if (!sf) continue;
     fronts++;
     if (sf.doors.length) withDoor++;
+    // The ladder up to its flat roof goes up the back or a side: the map knows which wall is the front (shared/bldg.js facingRun).
+    if (r.ladder) { ladders++; assert.ok(!(Math.abs((r.ladder[0] - sf.wx) * sf.nx + (r.ladder[1] - sf.wz) * sf.nz) < 0.6 && Math.abs((r.ladder[0] - sf.wx) * sf.ux + (r.ladder[1] - sf.wz) * sf.uz) < sf.len / 2 + 0.1), `no ladder up the glass front of the shop at ${r.cx.toFixed(0)}, ${r.cz.toFixed(0)}`); }
     assert.ok(near(sf.y0, r.pad + 0.45), 'the glass stands on a knee-high bulkhead above the floor inside');
     // Behind every pane there is wall (in the map everyone collides with): a doorway there would be open.
     for (const u of sf.panes) {
@@ -394,7 +419,8 @@ test('a shop\'s glass front never runs across a doorway, and is the same glass i
     const out = buildChunkBuffers({ boxes: [], bldgs: [{ ...r, furn: furnitureOf(r), front, roof: null }] });
     assert.ok((out.skyglass ? out.skyglass.pos.length / 12 : 0) <= sf.panes.length, 'indoors shows no more panes than the front has');
   }
-  assert.ok(fronts > 100 && withDoor > 10, `shop fronts checked: ${fronts}, ${withDoor} with a doorway in the front wall`);
+  // (A shop's door is in its front wherever one can stand there: all of them, bar the odd one on a slope whose front has no level step.)
+  assert.ok(fronts > 100 && withDoor >= fronts * 0.97 && ladders > 100, `shop fronts checked: ${fronts}, ${withDoor} with a doorway in the front wall, ${ladders} with a ladder elsewhere`);
 });
 
 test('every building near Bristol fits out clean: no bad numbers in anything drawn', () => {
