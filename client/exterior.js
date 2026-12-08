@@ -240,8 +240,9 @@ const TARPS = [[0.42, 0.52, 0.66], [0.45, 0.53, 0.62], [0.55, 0.57, 0.58], [0.4,
  * What hangs on the outside of one of the county's real buildings, by the kind of place it is and the
  * state it is in (see the top of this file). For looking at only: all of it is on a wall or a roof, out
  * of anybody's way. `r`: its record, with `yard` (what stands against its walls, and its ladder, each
- * [x0, z0, x1, z1, top, kind] in its own frame: nothing is hung where one of those is) and, for a shop,
- * `front` (a point on the road it faces). `wall`: { color } its paint.
+ * [x0, z0, x1, z1, top, kind] in its own frame: nothing is hung where one of those is), for a shop
+ * `front` (a point on the road it faces), and `boards` (the name boards on its walls, each
+ * [wall, from, to, y0, y1]: nothing else is hung there either). `wall`: { color } its paint.
  * Into the chunk's buffers: `decor` and `signs` (seen from close by), `lamps` (lit by night), `grime`,
  * and what shows from a distance (a chimney, a barn's trim and doors, a tarp on a roof) with the walls.
  */
@@ -296,6 +297,8 @@ export function pushOutside(B, r, wall = null) {
     }
     occ.set(q, o); yards.set(q, y);
   }
+  // (and the boards its names are on, with a hand's breadth round each: client/signs.js, `boards`: [[wall, from, to, y0, y1], …])
+  for (const [i, a, b, y0, y1] of r.boards || []) if (runs[i]) occ.get(runs[i]).push([a - 0.12, b + 0.12, y0 - 0.12, y1 + 0.12]);
   const hit = (list, a, b, y0, y1) => list.some(([p, e, lo, hi]) => a < e && b > p && y0 < hi && y1 > lo);
   const clear = (q, a, b, y0, y1) => a >= q.a + 0.22 && b <= q.b - 0.22 && !hit(occ.get(q), a, b, y0, y1);
   const take = (q, a, b, y0, y1) => { occ.get(q).push([a, b, y0, y1]); return true; };
@@ -467,10 +470,12 @@ export function pushOutside(B, r, wall = null) {
   }
   if (t === 'civic' && q0) {
     // ---- a public building: the flag on its staff by the door (what is left of it), and what is posted there
-    const k0 = rnd() < 0.5 ? -1 : 1, yb = Math.min(wallTop - 1.0, fy + 2.5);
+    const k0 = rnd() < 0.5 ? -1 : 1, high = Math.min(wallTop - 1.0, fy + 2.5);
     for (const k of [k0, -k0]) {
       const u = u0 + k * 1.45;
-      if (!clear(q0, u - 0.15, u + 0.15, yb - 0.2, yb + 0.5)) continue;
+      // (under the board the building's name is on, where that hangs over it: the tip of the staff is a metre above its foot)
+      const over = (r.boards || []).filter(([i, a, b]) => runs[i] === q0 && u > a - 0.3 && u < b + 0.3), yb = over.length ? Math.min(high, Math.min(...over.map((m) => m[3])) - 1.05) : high;
+      if (yb < fy + 1.9 || !clear(q0, u - 0.15, u + 0.15, yb - 0.2, yb + 0.5)) continue;
       take(q0, u - 0.15, u + 0.15, yb - 0.2, yb + 0.5);
       const a = pt(q0, u, 0.02, yb), b = pt(q0, u, 1.3, yb + 0.95);
       box(D, q0, u, 0.03, yb - 0.12, 0.26, 0.12, 0.06, IRON);

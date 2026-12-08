@@ -11,9 +11,8 @@ import { project } from '/shared/geography.js';
 import { COVER } from '/shared/terrain.js';
 import { buildWreck } from '/ridemodels.js';
 import { BOATS } from '/shared/boats.js';
-import { orientedBox } from '/shared/world.js';
-import { frameOf as recFrame, wallRuns } from '/geo.js';
-import { signBand, signBoards } from '/interior.js';
+import { orientedBox, insideBuilding } from '/shared/world.js';
+import { hangNames, signName, postOf, postSpot, boxFrame, BOARD } from '/signs.js';
 
 const CELL = 160, RANGE = 420, CAR_SEE = 190;
 // Colours for well-known names (background, text, a stripe), else by kind of business.
@@ -49,8 +48,6 @@ const isGas = (cat, name) => /gas_station|fueling/.test(cat) || /chevron|exxon|\
 const wantsParking = (cat) => /store|grocery|market|restaurant|food|sandwich|gas|fuel|pharmacy|bank|hardware|auto|shop|discount|motel|cafe/i.test(cat);
 const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
 
-/** A name as its sign shows it: without what follows a dash ("Dollar General - Bristol"). */
-const signName = (name) => name.replace(/\s+-\s+.*$/, '');
 /**
  * A sign face (canvas texture) with the name fitted to it. Drawn in 1024 x 256 units onto a canvas
  * half that size: read from the street it looks the same, and each takes a quarter of the memory
@@ -145,16 +142,21 @@ const PAVE = {
 // A lot is the same worn asphalt as the road beside it, a shade darker (the road shader draws the photo
 // at 1.74 times its own brightness and pulls its brown toward grey; a lot drawn at 0.46 was near black).
 PAVE.lot.color.setRGB(1.42, 1.46, 1.54);
-/** A patch of ground following the terrain: corner c, along u for `a` metres, along n for `b` metres. */
-function drape(out, ground, c, u, n, a, b, step = 2.5) {
-  const nu = Math.max(1, Math.ceil(a / step)), nn = Math.max(1, Math.ceil(b / step)), base = out.pos.length / 3;
+/**
+ * A patch of ground following the terrain: corner c, along u for `a` metres, along n for `b` metres.
+ * `off(x, z)`: where none of it is laid (a piece of it with a corner there is left out).
+ */
+function drape(out, ground, c, u, n, a, b, step = 2.5, off = null) {
+  const nu = Math.max(1, Math.ceil(a / step)), nn = Math.max(1, Math.ceil(b / step)), base = out.pos.length / 3, no = [];
   for (let j = 0; j <= nn; j++) for (let i = 0; i <= nu; i++) {
     const x = c[0] + u[0] * a * i / nu + n[0] * b * j / nn, z = c[1] + u[1] * a * i / nu + n[1] * b * j / nn;
     out.pos.push(x, ground(x, z) + 0.07, z); out.uv.push(x / 6, z / 6);
+    if (off) no.push(off(x, z));
   }
   const up = u[0] * n[1] - u[1] * n[0] < 0;   // which way round the triangles go to face the sky
   for (let j = 0; j < nn; j++) for (let i = 0; i < nu; i++) {
-    const p = base + j * (nu + 1) + i;
+    const p = base + j * (nu + 1) + i, k = p - base;
+    if (off && (no[k] || no[k + 1] || no[k + nu + 1] || no[k + nu + 2])) continue;
     if (up) out.idx.push(p, p + nu + 1, p + 1, p + 1, p + nu + 1, p + nu + 2);
     else out.idx.push(p, p + 1, p + nu + 1, p + 1, p + nu + 2, p + nu + 1);
   }
@@ -196,13 +198,11 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
     biz.get(k).push({ x: p.x, z: p.z, cat, name });
   }
   const cells = new Map();
+  const pavedNear = new Map();   // the paving round each cell (pavedAt), until the cells change
   let carsAt = null;   // where parked cars were last shown or hidden by distance
   // Real fire hydrants (Liberty County's own), by cell; made-up ones only well away from any of them.
   const hyd = new Map(), hydFar = (x, z) => !(realHydrants || []).length || !(realHydrants._grid ??= (() => { const g = new Set(); for (const [la, lo] of realHydrants) { const p = project(la, lo, size); g.add(`${Math.floor(p.x / 3000)},${Math.floor(p.z / 3000)}`); } return g; })()).has(`${Math.floor(x / 3000)},${Math.floor(z / 3000)}`);
   for (const [la, lo] of realHydrants || []) { const p = project(la, lo, size); const k = `${Math.floor(p.x / CELL)},${Math.floor(p.z / CELL)}`; if (!hyd.has(k)) hyd.set(k, []); hyd.get(k).push([p.x, p.z]); }
-  const isBuilding = (b) => /^(building|civic|warehouse|barn|home|farmhouse|housewall)$/.test(b.type) && b.h > 2;
-  const frameOf = (b) => b.ang != null ? { cx: b.cx, cz: b.cz, hw: b.hw, hd: b.hd, ca: b.ca ?? Math.cos(b.ang), sa: b.sa ?? Math.sin(b.ang) }
-    : { cx: (b.minX + b.maxX) / 2, cz: (b.minZ + b.maxZ) / 2, hw: (b.maxX - b.minX) / 2, hd: (b.maxZ - b.minZ) / 2, ca: 1, sa: 0 };
   const solidAt = (x, z, pad = 0.6) => map.grid.near(x, z, 6).some((b) => b.h > 1 && x > b.minX - pad && x < b.maxX + pad && z > b.minZ - pad && z < b.maxZ + pad);
   const nearestRoad = (x, z, R = 120) => {
     let best = null;
@@ -216,48 +216,44 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
   const roadClear = (x, z, gap) => { const n = nearestRoad(x, z, 30); return !n || n.d > (n.r.width || 8) / 2 + gap; };
   const inTown = (x, z) => (map.terrain.hasCover ? map.terrain.cover(x, z) === COVER.town : map.towns.some((t) => x > t.rect.minX && x < t.rect.maxX && z > t.rect.minZ && z < t.rect.maxZ));
 
-  /** The building a business is in: the nearest solid piece of one within reach of where it is on the map. */
-  const boxOf = (bz) => {
-    if (bz.bld !== undefined) return bz.bld;
-    let bld = null, bd = 32;
-    for (const b of map.grid.near(bz.x, bz.z, 40)) {
-      if (!isBuilding(b)) continue;
-      const f = frameOf(b), lx = (bz.x - f.cx) * f.ca + (bz.z - f.cz) * f.sa, lz = -(bz.x - f.cx) * f.sa + (bz.z - f.cz) * f.ca;
-      const d = Math.hypot(Math.max(0, Math.abs(lx) - f.hw), Math.max(0, Math.abs(lz) - f.hd));
-      if (d < bd) { bd = d; bld = b; }
-    }
-    return (bz.bld = bld);
-  };
-  // A public building (a courthouse, a library, a fire station) carries its name in a long low board along its
-  // front, in the band of wall its windows leave bare (interior.js signBand): never across them, as a shop's
-  // sign hung on it would be. Worked out once for the whole county, every name a building goes by side by
-  // side in the order of the names, so that it is the same whichever part of town is drawn first:
-  // bz.board = { x, z, y, w, h, nx, nz } (the middle of its foot, its size, which way it faces), null where
-  // that wall has no room for one (its name then stands on a post out front), false for a name the building
-  // already carries.
-  const civics = new Map();
-  for (const r of map.buildings) if (r.rects && r.real && r.type === 'civic') civics.set(r.bldg, r);
-  const civicOf = (b) => (b?.real && civics.get(b.bldg)) || null;
+  // Which building each business is in, and where on it its name hangs (signs.js): on a wall that faces the
+  // road, in the band of it that its doors, its windows and a shop's glass leave bare, the names a building
+  // goes by side by side; on a post out front where no wall has room. Worked out once for the whole county,
+  // so that it is the same whichever part of town is drawn first. What the boards cover goes with each
+  // building's record to whoever draws its walls (exterior.js hangs nothing else there).
+  // What is out front of a building is laid out once, however many names it goes by: its lot with the first
+  // of them (bz.lot: 1, with stalls painted; 2, a filling station's forecourt), its pumps with the first that
+  // sells fuel (bz.pumps), the cars left on it with the first whose customers drove there (bz.cars).
+  const recOf = new Map();
+  for (const r of map.buildings) if (r.rects && r.real) recOf.set(r.bldg, r);
   {
-    const names = new Map(), near = (x, z) => { for (const r of civics.values()) if (x > r.minX - 40 && x < r.maxX + 40 && z > r.minZ - 40 && z < r.maxZ + 40) return true; return false; };
-    for (const list of biz.values()) for (const bz of list) {
-      if (!near(bz.x, bz.z)) continue;
-      const b = boxOf(bz), r = b && !b.shop ? civicOf(b) : null;
-      if (!r) continue;
-      if (!names.has(r)) names.set(r, []);
-      if (names.get(r).some((q) => signName(q.name) === signName(bz.name))) bz.board = false; else names.get(r).push(bz);
+    const all = [...biz.values()].flat(), firsts = new Map();
+    for (const [r, marks] of hangNames(map, all)) r.boards = marks;
+    for (const bz of all) {
+      if (!bz.rec || bz.board === false) continue;
+      if (!firsts.has(bz.rec)) firsts.set(bz.rec, {});
+      const o = firsts.get(bz.rec), first = (k) => { if (!o[k] || bz.name < o[k].name) o[k] = bz; };
+      first('lot');
+      if (isGas(bz.cat, bz.name)) first('pumps'); else if (wantsParking(bz.cat)) first('cars');
     }
-    for (const [r, list] of names) {
-      list.sort((p, q) => (p.name < q.name ? -1 : p.name > q.name ? 1 : 0));
-      const rf = recFrame(r), band = signBand(r, rf, wallRuns(rf.rects)), at = band && signBoards(band, list.map((q) => signName(q.name)));
-      const OUT = 0.14;   // (out past the stone band along the wall)
-      list.forEach((bz, i) => {
-        if (!band) { bz.board = null; return; }
-        const run = band.run, [x, z] = rf.W(run.nz ? at[i].u : run.at + run.nx * OUT, run.nz ? run.at + run.nz * OUT : at[i].u);
-        bz.board = { x, z, y: band.y, w: at[i].w, h: band.h, nx: run.nx * rf.ca - run.nz * rf.sa, nz: run.nx * rf.sa + run.nz * rf.ca };
-      });
-    }
+    for (const o of firsts.values()) { o.lot.lot = o.pumps ? 2 : 1; if (o.pumps) o.pumps.pumps = true; if (o.cars) o.cars.cars = true; }
   }
+  /** A real building's footprint as a box in its own frame (round all its pieces): its middle, half its size each way, how it is turned. */
+  const footOf = (r) => {
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (const [a, b, c, d] of r.rects) { x0 = Math.min(x0, a); z0 = Math.min(z0, b); x1 = Math.max(x1, c); z1 = Math.max(z1, d); }
+    const ca = Math.cos(r.ang), sa = Math.sin(r.ang), mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
+    return { cx: r.cx + mx * ca - mz * sa, cz: r.cz + mx * sa + mz * ca, hw: (x1 - x0) / 2, hd: (z1 - z0) / 2, ca, sa };
+  };
+  /**
+   * For a patch of paving with these corners: whether a point of it is on the floor of one of the county's
+   * real buildings (nothing is paved there: it would lie on the floor of the room). Null with none near.
+   */
+  const floorsIn = (pts) => {
+    const xs = pts.map((q) => q[0]), zs = pts.map((q) => q[1]), near = new Set();
+    for (const b of map.grid.rect(Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs), [], true)) if (b.real && b.shell && recOf.has(b.bldg)) near.add(recOf.get(b.bldg));
+    return near.size ? (x, z) => { for (const r of near) if (insideBuilding(r, x, z, 0.05)) return true; return false; } : null;
+  };
 
   // The camps out in the woods (shared/world.js `locals`): each fire throws its light on the ground at night.
   const fires = new Map();
@@ -279,63 +275,76 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
       const def = BOATS[car.userData.wreckType];
       solids.push(orientedBox(x, z, def.wid / 2, def.len / 2, -yaw, { type: 'wreck', h: def.h - 0.15, y0: ground(x, z) }));
     };
-    // ---- businesses: a sign on the building, facing the road (or on a post if it has no building)
+    // ---- businesses: a sign on the building, on a wall of it that faces the road (or on a post, with no building or no room on one)
     for (const bz of biz.get(`${cx},${cz}`) || []) {
       const st = styleOf(bz.name, bz.cat), gas = isGas(bz.cat, bz.name), seed = hash(bz.name);
-      const bld = boxOf(bz);
-      if (bld?.shop) continue;   // Lamar's and the trading posts carry their own sign, nobody else's
+      const bld = bz.bld;
+      if (bld?.shop || bz.board === false) continue;   // (Lamar's and the trading posts carry their own sign, nobody else's; and a building carries each of its names once)
       const road = nearestRoad(bz.x, bz.z, 150);
-      // A sign on a post, facing the road.
-      const postSign = (sx, sz) => {
-        const tex = signTexture(bz.name, st); const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25 }); mats.push(m);
-        const y = ground(sx, sz);
+      const signMat = (tex) => { const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25 }); mats.push(m); return m; };
+      // A sign on a post (signs.js: on the shoulder, never in the road, and clear of anything solid), facing the road.
+      const postSign = (spot) => {
+        if (!spot) return;
+        const [sx, sz] = spot, m = signMat(signTexture(bz.name, st)), y = ground(sx, sz), to = nearestRoad(sx, sz, 60) || road;
         const pole = detail(new THREE.Mesh(GEO.box, MAT.pole)); pole.scale.set(0.15, 4, 0.15); pole.position.set(sx, y + 2, sz);
         const s = detail(signBoard(m, true)); s.scale.set(3.2, 0.8, 0.15); s.position.set(sx, y + 4.2, sz);
-        if (road) s.rotation.y = Math.atan2(road.x - sx, road.z - sz);
+        if (to) s.rotation.y = Math.atan2(to.x - sx, to.z - sz);
       };
-      if (!bld) { postSign(road ? bz.x + (road.x - bz.x) * 0.3 : bz.x, road ? bz.z + (road.z - bz.z) * 0.3 : bz.z); continue; }   // (no building of its own: by the road)
-      const civic = civicOf(bld);
-      const f = frameOf(bld), top = (bld.y0 || 0) + bld.h;
-      // Which wall faces the road: the building's own axes, the one pointing most at it.
-      const tx = road ? road.x - f.cx : 0, tz = road ? road.z - f.cz : 1;
-      const faces = [[f.ca, f.sa, f.hw, f.hd], [-f.ca, -f.sa, f.hw, f.hd], [-f.sa, f.ca, f.hd, f.hw], [f.sa, -f.ca, f.hd, f.hw]];
-      const [nx, nz, out, along] = faces.reduce((a, b) => (b[0] * tx + b[1] * tz > a[0] * tx + a[1] * tz ? b : a));
+      if (!bld) { postSign(postOf(map, bz)); continue; }   // (no building of its own: by the road)
+      // The building's front: the wall of it that faces the road (signs.js); for a solid block too small to
+      // walk into, the side of it that points most at the road. (fx, fz): the middle of it; (nx, nz): the way
+      // it faces; `along`: half its length; `foot`: the building's footprint.
+      let fx, fz, nx, nz, along, foot;
+      if (bz.wall) { ({ x: fx, z: fz, nx, nz, half: along } = bz.wall); foot = footOf(bz.rec); }
+      else {
+        const f = boxFrame(bld), tx = road ? road.x - f.cx : 0, tz = road ? road.z - f.cz : 1;
+        const faces = [[f.ca, f.sa, f.hw, f.hd], [-f.ca, -f.sa, f.hw, f.hd], [-f.sa, f.ca, f.hd, f.hw], [f.sa, -f.ca, f.hd, f.hw]];
+        const [ax, az, out, half] = faces.reduce((p, q) => (q[0] * tx + q[1] * tz > p[0] * tx + p[1] * tz ? q : p));
+        nx = ax; nz = az; fx = f.cx + nx * out; fz = f.cz + nz * out; along = half; foot = bz.rec ? footOf(bz.rec) : f;
+      }
       const ux = -nz, uz = nx;   // along the wall
-      const w = Math.max(2.4, Math.min(along * 2 * 0.8, 1.8 + bz.name.length * 0.32, 12));
-      // Above the shop window and its awning (worldview.js pushStorefront: its top is 3.3 m up), under the roof line.
-      const base = (bld.y0 || 0) + 3.4, hgt = Math.max(0.7, Math.min(1.7, w / 3.6, top - 0.15 - base));
-      if (civic) {
-        // A public building: its name along its front, in the wall its windows leave bare (on a post at the corner of its lot, where that wall has no room).
-        const at = bz.board;
-        if (at) {
-          const tex = signTexture(bz.name, st, '', at.w / at.h);
-          const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25 }); mats.push(m);
-          const sign = detail(signBoard(m, false));
-          sign.scale.set(at.w, at.h, 0.1);
-          sign.position.set(at.x, at.y + at.h / 2, at.z);
-          sign.rotation.y = Math.atan2(at.nx, at.nz);
-        } else if (at === null) postSign(f.cx + nx * (out + 5) + ux * (along + 2.5), f.cz + nz * (out + 5) + uz * (along + 2.5));
-      } else {
-        const tex = signTexture(bz.name, st);
-        const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25 }); mats.push(m);
-        const sign = detail(signBoard(m, false));
-        sign.scale.set(w, hgt, 0.18);
-        const sy = base + hgt / 2;
-        sign.position.set(f.cx + nx * (out + 0.12), sy, f.cz + nz * (out + 0.12));
+      const at = bz.board;
+      if (at) {
+        // Its board, where signs.js hung it: in the wall its doors and windows leave bare, as long as its name needs.
+        const sign = detail(signBoard(signMat(signTexture(bz.name, st, '', at.w / at.h)), false));
+        sign.scale.set(at.w, at.h, BOARD);
+        sign.position.set(at.x, at.y + at.h / 2, at.z);
+        sign.rotation.y = Math.atan2(at.nx, at.nz);
+      } else if (at === null || along < 1.5) postSign(bz.wall ? postOf(map, bz) : postSpot(map, fx + nx * 5 + ux * (along + 2.5), fz + nz * 5 + uz * (along + 2.5), fx, fz));   // (a post at the corner of its lot)
+      else {
+        // A solid block: on the side of it that faces the road, inside its ends and under its top.
+        const top = (bld.y0 || 0) + bld.h, w = Math.min(along * 2 - 0.5, 1.8 + bz.name.length * 0.32, 12), hgt = Math.max(0.5, Math.min(1, w / 3.6));
+        const sign = detail(signBoard(signMat(signTexture(bz.name, st, '', w / hgt)), false));
+        sign.scale.set(w, hgt, BOARD);
+        sign.position.set(fx + nx * (0.04 + BOARD / 2), Math.min((bld.y0 || 0) + 3.4, top - 0.15 - hgt) + hgt / 2, fz + nz * (0.04 + BOARD / 2));
         sign.rotation.y = Math.atan2(nx, nz);
       }
       // Out front: a gas station's canopy and pumps, or a few customers' cars.
-      const fx = f.cx + nx * out, fz = f.cz + nz * out;
+      const fore = bz.rec ? bz.lot || 0 : gas ? 2 : 1, pumps = bz.rec ? !!bz.pumps : gas, cars = bz.rec ? !!bz.cars : !gas && wantsParking(bz.cat);
       // Paved out front to the road (a lot, with its stalls painted), and a sidewalk round the building.
       const toRoad = road ? Math.max(0, (road.x - fx) * nx + (road.z - fz) * nz - (road.r.width || 8) / 2 + 0.3) : 12;
       const depth = Math.max(8, Math.min(32, toRoad)), wideL = along + 4;
-      drape(lot, ground, [fx - ux * wideL, fz - uz * wideL], [ux, uz], [nx, nz], wideL * 2, depth);
-      paved.push([fx, fz, ux, uz, nx, nz, -wideL, wideL, 0, depth]);
-      { const A = f.hw + 1.8, B = f.hd + 1.8, n2 = [-f.sa, f.ca];
-        drape(walk, ground, [f.cx - f.ca * A - n2[0] * B, f.cz - f.sa * A - n2[1] * B], [f.ca, f.sa], n2, 2 * A, 2 * B, 3);
-        paved.push([f.cx, f.cz, f.ca, f.sa, n2[0], n2[1], -A, A, -B, B]); }
-      if (!gas && depth >= 8) for (let k = -Math.floor(wideL / 3); k <= Math.floor(wideL / 3); k++) stripes.push([fx + ux * (k * 3 + 1.5) + nx * 4.5, fz + uz * (k * 3 + 1.5) + nz * 4.5, Math.atan2(nx, nz)]);
-      if (gas) {
+      if (fore) {
+        const c0 = [fx - ux * wideL, fz - uz * wideL];
+        drape(lot, ground, c0, [ux, uz], [nx, nz], wideL * 2, depth, 2.5, floorsIn([c0, [fx + ux * wideL, fz + uz * wideL], [c0[0] + nx * depth, c0[1] + nz * depth], [fx + ux * wideL + nx * depth, fz + uz * wideL + nz * depth]]));
+        paved.push([fx, fz, ux, uz, nx, nz, -wideL, wideL, 0, depth]);
+        // (the sidewalk: a strip along each side of the footprint, outside it)
+        const A = foot.hw + 1.8, B = foot.hd, n2 = [-foot.sa, foot.ca];
+        for (const [a0, a1, b0, b1] of [[-A, A, B, B + 1.8], [-A, A, -B - 1.8, -B], [foot.hw, A, -B, B], [-A, -foot.hw, -B, B]]) {
+          const P = (a, b) => [foot.cx + foot.ca * a + n2[0] * b, foot.cz + foot.sa * a + n2[1] * b];
+          drape(walk, ground, P(a0, b0), [foot.ca, foot.sa], n2, a1 - a0, b1 - b0, 3, floorsIn([P(a0, b0), P(a1, b0), P(a0, b1), P(a1, b1)]));
+          paved.push([foot.cx, foot.cz, foot.ca, foot.sa, n2[0], n2[1], a0, a1, b0, b1]);
+        }
+        if (fore === 1 && depth >= 8) for (let k = -Math.floor(wideL / 3); k <= Math.floor(wideL / 3); k++) stripes.push([fx + ux * (k * 3 + 1.5) + nx * 4.5, fz + uz * (k * 3 + 1.5) + nz * 4.5, Math.atan2(nx, nz)]);
+        // (And just inside the front wall, only where the ground stands above the floor: a neighbour a few
+        // metres off on a higher pad lifts it there (shared/terrain.js: the ground is sampled every 8 m, and
+        // the nearer pad wins the sample between them), and it would show as a strip of lawn in the room.)
+        if (bz.rec) {
+          const r = bz.rec, up = (x, z) => insideBuilding(r, x, z, 0) && ground(x, z) > r.pad + 0.045;
+          drape(walk, ground, [fx - ux * along - nx * 2.4, fz - uz * along - nz * 2.4], [ux, uz], [nx, nz], along * 2, 2.4, 0.6, (x, z) => !(up(x, z) || up(x + 0.6, z) || up(x - 0.6, z) || up(x, z + 0.6) || up(x, z - 0.6)));
+        }
+      }
+      if (pumps) {
         const gx = fx + nx * 10, gz = fz + nz * 10, gy = ground(gx, gz);
         if (!solidAt(gx, gz, 2) && roadClear(gx, gz, 3)) {
           const can = new THREE.Group(); can.position.set(gx, gy, gz); can.rotation.y = Math.atan2(nx, nz); detail(can);
@@ -354,13 +363,14 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
         if (road) {
           const px = road.x + (fx - road.x) * Math.min(1, ((road.r.width || 8) / 2 + 3) / Math.max(1, road.d)), pz = road.z + (fz - road.z) * Math.min(1, ((road.r.width || 8) / 2 + 3) / Math.max(1, road.d));
           if (!solidAt(px, pz, 0.8)) {
-            const py = ground(px, pz), pt = signTexture(bz.name, st, 'REGULAR  ·  DIESEL'), pm = new THREE.MeshStandardMaterial({ map: pt, roughness: 0.6, emissive: 0xffffff, emissiveMap: pt, emissiveIntensity: 0.3 }); mats.push(pm);
+            const py = ground(px, pz), pm = signMat(signTexture(bz.name, st, 'REGULAR  ·  DIESEL'));
+            pm.emissiveIntensity = 0.3;
             const pole = detail(new THREE.Mesh(GEO.box, MAT.pole)); pole.scale.set(0.3, 6.5, 0.3); pole.position.set(px, py + 3.25, pz);
             const s = detail(signBoard(pm, true)); s.scale.set(3.6, 1.6, 0.3); s.position.set(px, py + 6.8, pz);
             s.rotation.y = Math.atan2(road.r.x2 - road.r.x1, road.r.z2 - road.r.z1) + Math.PI / 2;
           }
         }
-      } else if (wantsParking(bz.cat)) {
+      } else if (cars) {
         const n = 2 + (seed % 3);
         for (let k = 0; k < n; k++) {
           const off = (k - (n - 1) / 2) * 3.0 + ((seed >> 4) % 3 - 1) * 0.6;
@@ -458,11 +468,11 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
         if (Math.max(Math.abs(i - ci), Math.abs(j - cj)) !== r) continue;
         const k = `${i},${j}`;
         if (cells.has(k)) continue;
-        cells.set(k, buildCell(i, j)); built = true; carsAt = null;
+        cells.set(k, buildCell(i, j)); built = true; carsAt = null; pavedNear.clear();
       }
       for (const [k, g] of cells) {
         const [i, j] = k.split(',').map(Number);
-        if (Math.max(Math.abs(i - ci), Math.abs(j - cj)) > n + 1) { dispose(g); cells.delete(k); }
+        if (Math.max(Math.abs(i - ci), Math.abs(j - cj)) > n + 1) { dispose(g); cells.delete(k); pavedNear.clear(); }
       }
       // Parked cars only near you (a car a quarter mile off is a few pixels, and each is a draw), and on
       // phones and TV boxes the signs and gas stations too.
@@ -486,11 +496,17 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
     },
     /** Whether (x, z) is paved (a lot or a sidewalk). */
     pavedAt(x, z) {
-      const g = cells.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`);
-      const lists = g ? [g] : [];
-      // (paving can spill a little over a cell's edge: check the neighbours too)
-      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const n = cells.get(`${Math.floor((x + dx * 30) / CELL)},${Math.floor((z + dz * 30) / CELL)}`); if (n && n !== g) lists.push(n); }
-      for (const c of lists) for (const [cx, cz, ux, uz, nx, nz, a0, a1, b0, b1] of c.userData.paved) {
+      // (A lot is kept with the cell its business is in, and can lie well into the next one: the front wall
+      // of a big building is a long way from where the business is on the map. So: the paving of the nine
+      // cells round the point, gathered once for each cell until the cells change.)
+      const ci = Math.floor(x / CELL), cj = Math.floor(z / CELL), k = ci * 100003 + cj;
+      let list = pavedNear.get(k);
+      if (!list) {
+        list = [];
+        for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const p of cells.get(`${i},${j}`)?.userData.paved || []) list.push(p);
+        pavedNear.set(k, list);
+      }
+      for (const [cx, cz, ux, uz, nx, nz, a0, a1, b0, b1] of list) {
         const a = (x - cx) * ux + (z - cz) * uz, b = (x - cx) * nx + (z - cz) * nz;
         if (a >= a0 && a <= a1 && b >= b0 && b <= b1) return true;
       }

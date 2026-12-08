@@ -321,6 +321,141 @@ export function shopFront(r, f, toward) {
   return { ...best, front, n, pw, y0, gh, floor, doors, panes, boards, cond };
 }
 
+/**
+ * Where a building carries the names of the businesses in it: the bands of bare wall on its sides that
+ * look out on the road (`toward`: a point on it), the one that faces it most squarely first; a shop with
+ * a glass front has the wall that is in first of all (the wall its own `front` picks), and a public
+ * building only its own (signBand). Each is over the heads of the doors and the ground-floor windows
+ * (over a shop's glass and its awning), under the windows of the floor above, the eave, or the top of a
+ * flat roof's parapet; and leaves out what else is on that wall: a house's porch roof and its chimney,
+ * the ladder up to a flat roof.
+ * [{ run, y0, y1, most, hang, spans, out, u, score, glass }]: the wall; how high the band is, from y0
+ * up to y1; how tall a board this kind of place hangs, at the most; where in the band it hangs ('low':
+ * just over the awning, 'mid', 'high': up under the eave); the stretches of the wall one may hang on
+ * ([[from, to], …] along it); how far a board's back stands off the wall (a flat roof's parapet is proud
+ * of it); where a lone name is centred; how squarely the wall faces the road; whether it is a shop's
+ * glass front. None where no wall has room.
+ */
+export function nameBands(r, f, runs, toward = null) {
+  if (r.type === 'civic') { const b = signBand(r, f, runs); return b ? [{ ...b, y0: b.y, y1: b.y + b.h, most: b.h, hang: 'mid', spans: [[b.a, b.b]], out: 0.09, score: 0, glass: false }] : []; }
+  const floor = r.floor ?? 0, fy = r.pad ?? floor + 0.05, flat = !r.roof, wallTop = r.top - (flat ? 0.3 : 0), t = r.type, homey = t === 'home' || t === 'farmhouse';
+  const doors = (r.doors || []).map((d) => [...f.L(d.x, d.z), d.top ?? fy + 2.42]);
+  const onLine = (q, lx, lz) => Math.abs((q.nz ? lz : lx) - q.at) < 0.5, along = (q, lx, lz) => (q.nz ? lx : lz);
+  const doorsOn = (q) => doors.filter(([lx, lz]) => onLine(q, lx, lz) && along(q, lx, lz) > q.a && along(q, lx, lz) < q.b).map(([lx, lz, top]) => [along(q, lx, lz), top]);
+  // The walls with the road out in front of them, the one that faces it most squarely first (as a shop's
+  // front is picked); a shop's glass front before any. With no road to face (or one that runs through the
+  // building's own ground): the wall its first door is in, or its longest.
+  const sf = t === 'building' && r.front ? shopFront(r, f, r.front) : null, to = r.front || toward, MIN = 3.2;
+  let walls = [];
+  if (to) {
+    const [lx, lz] = f.L(to.x, to.z);
+    walls = runs.map((q) => {
+      const m = (q.a + q.b) / 2, dx = lx - (q.nx ? q.at : m), dz = lz - (q.nz ? q.at : m), out = dx * q.nx + dz * q.nz, dist = Math.hypot(dx, dz) || 1;
+      return { q, out, score: (out / dist) * Math.min(q.len, 14) - dist * 0.02 };
+    }).filter((w) => w.out >= 1 && w.q.len >= MIN).sort((a, b) => b.score - a.score);
+  }
+  let glass = null;
+  if (sf) { const c = sf.nz ? sf.wx : sf.wz; glass = runs.find((q) => q.nx === sf.nx && q.nz === sf.nz && Math.abs(q.at - (sf.nz ? sf.wz : sf.wx)) < 0.05 && q.a <= c + 0.5 && q.b >= c - 0.5) || null; }
+  if (glass) walls = [walls.find((w) => w.q === glass) || { q: glass, score: 0 }, ...walls.filter((w) => w.q !== glass)];
+  if (!walls.length) {
+    const q = (doors.length && runs.find((w) => w.len >= MIN && onLine(w, doors[0][0], doors[0][1]) && along(w, doors[0][0], doors[0][1]) > w.a && along(w, doors[0][0], doors[0][1]) < w.b)) || runs.filter((w) => w.len >= MIN).sort((a, b) => b.len - a.len)[0];
+    if (q) walls = [{ q, score: 0 }];
+  }
+  const wins = homey ? windowsOf(r, f, runs) : [], ch = homey ? chimneyOf(r, f, runs) : null, lad = r.ladder || null, bands = [];
+  for (const { q: run, score } of walls) {
+    let y0, y1, out = 0.04, most = 1.0, hang = 'mid';
+    if (run === glass) {
+      y0 = floor + 3.3;                                             // (chunkgeo.js pushStorefront: the head of the glass and the awning over it end 3.2 m up)
+      const upper = floor + 3.6 + 1.6 < r.top - 0.4;                // (and it has a row of windows on the floor above, from 3.9 m up)
+      y1 = upper ? floor + 3.8 : flat ? r.top + 0.55 : r.top - 0.12;
+      if (!upper && flat) out = 0.13;                               // (in front of the parapet: 0.1 m proud of the wall, from just under the roof to 0.7 m over it)
+      most = 0.9; hang = 'low';
+    } else if (homey) {
+      const up = wins.filter((w) => w.run === run && w.f > 0);
+      y0 = fy + WIN.sill + WIN.h + 0.2;                             // (over the frames of the ground-floor windows)
+      y1 = up.length ? Math.min(...up.map((w) => w.y)) - 0.26 : wallTop - 0.32;   // (under the sills above, or the frieze board under the eaves)
+      most = 0.6;
+    } else {
+      y0 = Math.max(fy + 2.42, ...doorsOn(run).map(([, top]) => top)) + 0.3;      // (over a door's frame, and the rail a barn door slides on)
+      y1 = t === 'building' && flat ? r.top + 0.55 : wallTop - 0.15;
+      if (t === 'building') { most = 0.9; if (flat) out = 0.13; }
+      if (t === 'warehouse') hang = 'high';
+    }
+    if (y1 - y0 < 0.45) continue;
+    // Where along it: in from the corners, and not where something stands the height of the band.
+    let spans = [[run.a + 0.4, run.b - 0.4]];
+    const cut = (a, b) => { spans = spans.flatMap(([p, q]) => (b <= p || a >= q ? [[p, q]] : [[p, a], [b, q]].filter(([c, d]) => d - c > 0.05))); };
+    for (const [du, top] of doorsOn(run)) if (top + 0.3 > y0 + 1e-9) cut(du - 1.05, du + 1.05);
+    if (homey && doors.length) {
+      // (the porch roof over the first door, as chunkgeo.js pushHouseDetail builds it: on the first wall in line with that door)
+      const [lx, lz] = doors[0], q = runs.find((w) => onLine(w, lx, lz));
+      if (q && q.nx === run.nx && q.nz === run.nz && Math.abs(q.at - run.at) < 0.01) { const pw = Math.min(q.len - 0.4, 4.2), u = along(q, lx, lz); cut(u - pw / 2 - 0.15, u + pw / 2 + 0.15); }
+    }
+    if (ch && ch.run === run) cut(ch.u - ch.w / 2 - 0.2, ch.u + ch.w / 2 + 0.2);
+    if (lad && Math.abs((run.nz ? lad[1] : lad[0]) - run.at) < 0.6) cut((run.nz ? lad[0] : lad[1]) - 0.6, (run.nz ? lad[0] : lad[1]) + 0.6);
+    spans = spans.filter(([a, b]) => b - a >= 1.6);
+    if (spans.length) bands.push({ run, y0, y1, most, hang, spans, out, u: (run.a + run.b) / 2, score, glass: run === glass });
+  }
+  return bands;
+}
+/**
+ * The boards along one of those bands, one for each name (`items`: [{ name, u }] in the order they stand
+ * along the wall, `u` where each would be centred: over its own part of the building). Each as long as
+ * its name needs, as near its own place as the others and the wall allow, never across a stretch the
+ * band leaves out; a lone name no longer than four fifths of the stretch it hangs on, if it can be. On a
+ * wall too short for them at their full size they are all made smaller alike, `k` tenths of it (down to half).
+ * { k, y, h, at }: that, the foot of the boards and how tall they are, and where each is and how wide
+ * ([{ u, w }]). Null where even at half size they will not all fit.
+ */
+export function boardsAlong(band, items) {
+  const GAP = 0.6, n = items.length, H = Math.min(band.y1 - band.y0, band.most);
+  if (!n) return null;
+  const nat = items.map((it) => Math.max(2.4, Math.min(12, H * (0.4 * it.name.length + 0.8))));
+  // (a lone name: first with a tenth of the stretch left bare at either end of it, then, if it must, from end to end)
+  for (const spans of n === 1 ? [band.spans.map(([a, b]) => [a + (b - a) * 0.1, b - (b - a) * 0.1]), band.spans] : [band.spans]) for (let k = 10; k >= 5; k--) {
+    const ws = nat.map((w) => Math.max(1.6, w * k / 10)), h = Math.max(Math.min(H, 0.45), H * k / 10);
+    // The furthest back along the wall each can hang (the boards before it packed as far back as they go), and the furthest on.
+    const lo = [], hi = new Array(n);
+    let si = 0, x = -Infinity;
+    for (let i = 0; i < n && si < spans.length; i++) {
+      while (si < spans.length && Math.max(x, spans[si][0]) + ws[i] > spans[si][1] + 1e-9) si++;
+      if (si < spans.length) { lo.push(Math.max(x, spans[si][0])); x = lo[i] + ws[i] + GAP; }
+    }
+    if (lo.length < n) continue;
+    si = spans.length - 1; x = Infinity;
+    for (let i = n - 1; i >= 0; i--) {
+      while (Math.min(x, spans[si][1]) - ws[i] < spans[si][0] - 1e-9) si--;
+      hi[i] = Math.min(x, spans[si][1]) - ws[i]; x = hi[i] - GAP;
+    }
+    // Where each would hang if there were only the other boards to make room for: as near its own place
+    // as their order allows, a crowd of them spread evenly about the middle of the places they share.
+    const off = [], want = [], blocks = [];
+    for (let i = 0, c = 0; i < n; i++) { off.push(c); c += ws[i] + GAP; }
+    items.forEach((it, i) => {
+      blocks.push([it.u - ws[i] / 2 - off[i], 1]);
+      while (blocks.length > 1 && blocks[blocks.length - 2][0] / blocks[blocks.length - 2][1] > blocks[blocks.length - 1][0] / blocks[blocks.length - 1][1]) { const b = blocks.pop(); blocks[blocks.length - 1][0] += b[0]; blocks[blocks.length - 1][1] += b[1]; }
+    });
+    for (const [sum, cnt] of blocks) for (let j = 0; j < cnt; j++) want.push(sum / cnt + off[want.length]);
+    // Then on the wall: the nearest place to that which is on a stretch it may hang on, clear of the one before, and leaves the rest their room.
+    const at = [];
+    let end = -Infinity;
+    for (let i = 0; i < n; i++) {
+      let best = hi[i];
+      for (const [a, b] of spans) {
+        const s0 = Math.max(a, lo[i], end + GAP), s1 = Math.min(b - ws[i], hi[i]);
+        if (s1 < s0 - 1e-9) continue;
+        const s = Math.max(s0, Math.min(s1, want[i]));
+        if (Math.abs(s - want[i]) < Math.abs(best - want[i])) best = s;
+      }
+      at.push({ u: best + ws[i] / 2, w: ws[i] });
+      end = best + ws[i];
+    }
+    const slack = band.y1 - band.y0 - h;
+    return { k, h, y: band.hang === 'low' ? band.y0 + Math.min(0.15, slack / 2) : band.hang === 'high' ? band.y1 - h : band.y0 + slack / 2, at };
+  }
+  return null;
+}
+
 /** What stands against a wall and is too tall to hang a picture over: [from, to] along the wall, each. */
 function tallAlong(run, furn, over = 0) {
   const out = [];

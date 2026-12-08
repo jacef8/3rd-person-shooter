@@ -13,6 +13,8 @@ import { buildChunkBuffers, CHUNK_BUFS, OUTSIDE_BUFS, INSIDE_BUFS, paint, wallCo
 import { newBuf, frameOf } from '../client/geo.js';
 import { chimneyOf, windowsOf, styleOf } from '../client/interior.js';
 import { pushYard, pushOutside, pushTube } from '../client/exterior.js';
+import { hangNames } from '../client/signs.js';
+import { project } from '../shared/geography.js';
 
 const REAL = new URL('../data/real/', import.meta.url);
 const rows = (name) => JSON.parse(fs.readFileSync(new URL(name, REAL))).rows;
@@ -271,6 +273,43 @@ test('what hangs on a wall is on the wall: clear of doorways, close to the build
   for (const k of OUTSIDE_BUFS) assert.ok(tris[k] > 50, `${k}: Bristol's buildings have some (${tris[k]} triangles)`);
   const all = Object.values(tris).reduce((a, b) => a + b, 0);
   assert.ok(all / nearBristol.length < 900, `and it stays light: ${Math.round(all / nearBristol.length)} triangles a building`);
+});
+
+test('nothing else is hung where a building\'s name is: its lamps, pipes, doors and notices keep off the boards', () => {
+  const places = [];
+  for (const [lat, lon, cat, name] of rows('businesses.json')) { const p = project(lat, lon, map.size); if (Math.abs(p.x) <= map.size / 2 && Math.abs(p.z) <= map.size / 2) places.push({ x: p.x, z: p.z, cat, name }); }
+  const hung = hangNames(map, places);
+  let named = 0, moved = 0, flags = 0;
+  for (const [r, marks] of hung) {
+    if (r.pad === undefined) continue;
+    const f = frameOf(r), runs = wallRuns(f.rects), rec = forDrawing(r);
+    // How many triangles of what hangs on its walls reach into a board (from the wall to half a metre out in front of it).
+    const across = (B) => {
+      let n = 0;
+      for (const k of OUTSIDE_BUFS) {
+        if (k === 'grime') continue;   // (a stain is on the wall behind the board)
+        const buf = B[k];
+        for (let i = 0; i < buf.idx.length; i += 3) for (const [w, a, b, y0, y1] of marks) {
+          const q = runs[w], lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+          for (let j = 0; j < 3; j++) {
+            const v = buf.idx[i + j] * 3, [lx, lz] = f.L(buf.pos[v], buf.pos[v + 2]), p = [q.nz ? lx : lz, buf.pos[v + 1], ((q.nz ? lz : lx) - q.at) * (q.nx + q.nz)];
+            for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], p[c]); hi[c] = Math.max(hi[c], p[c]); }
+          }
+          if (lo[0] < b - 0.02 && hi[0] > a + 0.02 && lo[1] < y1 - 0.02 && hi[1] > y0 + 0.02 && lo[2] < 0.5 && hi[2] > -0.05) n++;
+        }
+      }
+      return n;
+    };
+    const B0 = buffers(), B1 = buffers();
+    pushOutside(B0, rec, { color: wallColor(r) });
+    pushOutside(B1, { ...rec, boards: marks }, { color: wallColor(r) });
+    assert.equal(across(B1), 0, `a ${r.type} at ${Math.round(r.cx)}, ${Math.round(r.cz)}: nothing hangs across its name`);
+    named++;
+    if (across(B0)) moved++;
+    if (r.type === 'civic' && B1.signs.idx.length) flags++;
+  }
+  assert.ok(named > 150 && moved >= 5, `the boards make a difference: ${moved} of ${named} buildings had something where one now hangs`);
+  assert.ok(flags >= 2, `and a public building still flies its flag by the door (${flags})`);
 });
 
 test('a flat roof\'s air conditioning stays on the roof', () => {

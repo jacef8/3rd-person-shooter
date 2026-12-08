@@ -9,8 +9,11 @@ import { generateMap } from '../shared/world.js';
 import { parseElevation, parseLandcover } from '../shared/terrain.js';
 import { withCounty } from '../shared/county.js';
 import { buildChunkBuffers, CHUNK, CHUNK_BUFS, isChunkBox, paint } from '../client/chunkgeo.js';
-import { newBuf, frameOf, wallRuns } from '../client/geo.js';
-import { styleOf, condOf, roomRuns, wallPanel, shopFront, windowsOf, civicRows, signBand, signBoards, ART, ART_AT, ART_FOR, ART_COLS, ART_ROWS, artUV } from '../client/interior.js';
+import { project } from '../shared/geography.js';
+import { newBuf, frameOf, wallRuns, roadPoint } from '../client/geo.js';
+import { styleOf, condOf, roomRuns, wallPanel, shopFront, windowsOf, chimneyOf, civicRows, signBand, signBoards, nameBands, boardsAlong, WIN, ART, ART_AT, ART_FOR, ART_COLS, ART_ROWS, artUV } from '../client/interior.js';
+import * as signs from '../client/signs.js';
+const { hangNames, shopRoad, signName, postOf, BOARD } = signs;
 
 const REAL = new URL('../data/real/', import.meta.url);
 const rows = (name) => JSON.parse(fs.readFileSync(new URL(name, REAL))).rows;
@@ -214,6 +217,160 @@ test('a public building carries its name in the wall its windows leave bare: no 
   assert.ok(bands >= 20 && bands <= civic.length, `most public buildings have room for their name (${bands} of ${civic.length})`);
   assert.ok(between >= 8 && between < bands, `on the tall ones it hangs between the two rows of windows (${between} of ${bands})`);
   assert.ok(centred >= bands / 2, `and mostly right over the door (${centred} of ${bands})`);
+});
+
+test('any other building carries its names on a wall that faces the road, in the wall its doors, its windows and its glass leave bare', () => {
+  const kinds = {};
+  let none = 0, glassed = 0, upper = 0;
+  const fitted = [0, 0, 0, 0];   // (how many of the buildings had room for each of the four sets of names below)
+  for (const r of walkIn) {
+    if (r.type === 'civic') continue;
+    const f = frameOf(r), runs = wallRuns(f.rects), front = shopRoad(map, r), road = front || roadPoint(map, (r.minX + r.maxX) / 2, (r.minZ + r.maxZ) / 2, 150);
+    const rec = front ? { ...r, front } : r, bands = nameBands(rec, f, runs, road), what = `a ${r.type} at ${Math.round(r.cx)}, ${Math.round(r.cz)}`;
+    if (!bands.length) { none++; continue; }
+    kinds[r.type] = (kinds[r.type] || 0) + 1;
+    const homey = r.type === 'home' || r.type === 'farmhouse', flat = !r.roof, floor = r.floor;
+    const wins = homey ? windowsOf(r, f, runs) : [], ch = homey ? chimneyOf(r, f, runs) : null, sf = front ? shopFront(rec, f, front) : null;
+    const doors = (r.doors || []).map((d) => [...f.L(d.x, d.z), d.top ?? r.pad + 2.42]);
+    const along = (q, lx, lz) => (q.nz ? lx : lz), onLine = (q, lx, lz) => Math.abs((q.nz ? lz : lx) - q.at) < 0.5;
+    const covers = (b, a0, a1) => b.spans.some(([a, c]) => a < a1 - 1e-9 && c > a0 + 1e-9);   // (a board could hang across that stretch of the wall)
+    bands.forEach((b, i) => {
+      const q = b.run, m = (q.a + q.b) / 2;
+      assert.ok(runs.includes(q) && q.len >= 3.2, `${what}: on one of its own outside walls`);
+      assert.ok(bands.findIndex((o) => o.run === q) === i, `${what}: each wall once`);
+      // The road is out in front of that wall (unless the building has no road to face: then its door wall, or its longest).
+      if (road && !(bands.length === 1 && b.score === 0)) {
+        const [lx, lz] = f.L(road.x, road.z);
+        assert.ok((lx - (q.nx ? q.at : m)) * q.nx + (lz - (q.nz ? q.at : m)) * q.nz >= 1 - 1e-9, `${what}: the wall looks out on the road`);
+      }
+      if (i > (bands[0].glass ? 1 : 0)) assert.ok(b.score <= bands[i - 1].score + 1e-9, `${what}: the wall that faces the road most squarely first`);
+      assert.ok(!b.glass || i === 0, `${what}: a shop's glass front before any other wall`);
+      // How high: over head height, a readable board's worth of it, under the roof line.
+      assert.ok(b.y1 - b.y0 >= 0.45 - 1e-9 && b.most >= 0.5 && b.most <= 1, `${what}: room for a board (${(b.y1 - b.y0).toFixed(2)} m of wall)`);
+      assert.ok(b.y0 >= r.pad + 2.3, `${what}: over head height (${(b.y0 - r.pad).toFixed(2)} m up)`);
+      assert.ok(b.y1 <= (flat ? (r.type === 'building' ? r.top + 0.6 : r.top - 0.4) : r.top - 0.1) + 1e-9, `${what}: under the eave, or the top of a flat roof's parapet`);
+      // Where along it: in from the corners, each stretch long enough for a short board, in order.
+      b.spans.forEach(([a, c], k) => {
+        assert.ok(a >= q.a + 0.4 - 1e-9 && c <= q.b - 0.4 + 1e-9 && c - a >= 1.6 - 1e-9, `${what}: a stretch of the wall, in from its corners`);
+        if (k) assert.ok(a > b.spans[k - 1][1], `${what}: the stretches in order along the wall`);
+      });
+      // Every door in that wall: its frame is under the band, or no board hangs over it.
+      for (const [lx, lz, top] of doors) if (onLine(q, lx, lz) && along(q, lx, lz) > q.a && along(q, lx, lz) < q.b) assert.ok(top + 0.16 <= b.y0 + 1e-9 || !covers(b, along(q, lx, lz) - 0.93, along(q, lx, lz) + 0.93), `${what}: clear of the door frame`);
+      // A house: over its window frames and under the sills above; never behind the chimney or the porch roof.
+      for (const w of wins) if (w.run === q) assert.ok(w.y + w.h + 0.1 <= b.y0 + 1e-9 || w.y - 0.2 >= b.y1 - 1e-9, `${what}: the band is clear of the window at ${w.u.toFixed(1)}, storey ${w.f}`);
+      if (homey) assert.ok(b.y1 <= r.top - 0.28 + 1e-9, `${what}: under the frieze board below the eaves`);
+      if (ch && ch.run === q) assert.ok(!covers(b, ch.u - ch.w / 2, ch.u + ch.w / 2), `${what}: not across the chimney`);
+      if (homey && doors.length && onLine(q, doors[0][0], doors[0][1])) {
+        const first = runs.find((o) => onLine(o, doors[0][0], doors[0][1]));
+        if (first.nx === q.nx && first.nz === q.nz) { const pw = Math.min(first.len - 0.4, 4.2), u = along(q, doors[0][0], doors[0][1]); assert.ok(!covers(b, u - pw / 2, u + pw / 2), `${what}: not through the porch roof`); }
+      }
+      if (r.ladder && Math.abs((q.nz ? r.ladder[1] : r.ladder[0]) - q.at) < 0.6) assert.ok(!covers(b, (q.nz ? r.ladder[0] : r.ladder[1]) - 0.4, (q.nz ? r.ladder[0] : r.ladder[1]) + 0.4), `${what}: not across the ladder to the roof`);
+      // A shop's glass front: over the head of the glass and the awning; under the windows of the floor above, where it has them.
+      if (b.glass) {
+        glassed++;
+        assert.ok(sf && q.nx === sf.nx && q.nz === sf.nz && near(q.at, sf.nz ? sf.wz : sf.wx, 0.05), `${what}: the wall its glass is in`);
+        assert.ok(b.y0 >= sf.y0 + sf.gh + 0.14 - 1e-9 && b.y0 >= floor + 3.2, `${what}: over the glass, its frame and the awning`);
+        if (floor + 3.6 + 1.6 < r.top - 0.4) { upper++; assert.ok(b.y1 <= floor + 3.9 - 0.05, `${what}: under the windows of the floor above`); }
+        else if (flat) assert.ok(b.out >= 0.12, `${what}: in front of the parapet, which is proud of the wall`);
+      }
+    });
+    // Boards along the first of them: one name, a long one, three places along the building, and a crowd all in one spot.
+    const b = bands[0], q = b.run;
+    [['Subway'], ['Liberty Hardware & Farm Supply Co.'], ['Nail Spa', 'Bristol Tax & Accounting', 'Dollar General'], ['A', 'B', 'C', 'D', 'E', 'F'].map((c) => `Shop ${c} of Six`)].forEach((names, set) => {
+      const spread = names.length === 3, items = names.map((name, k) => ({ name, u: names.length === 1 ? b.u : spread ? q.a + q.len * (k + 0.5) / 3 : b.u }));
+      const got = boardsAlong(b, items);
+      if (names.length === 1 && names[0] === 'Subway') assert.ok(got, `${what}: a short name always has room`);
+      if (!got) return;
+      fitted[set]++;
+      assert.ok(got.k >= 5 && got.k <= 10 && got.at.length === names.length, `${what}: a board for every name, no smaller than half size`);
+      assert.ok(got.h >= Math.min(0.45, b.y1 - b.y0) - 1e-9 && got.h <= b.most + 1e-9 && got.y >= b.y0 - 1e-9 && got.y + got.h <= b.y1 + 1e-9, `${what}: the boards are in the band, tall enough to read`);
+      got.at.forEach((p, k) => {
+        assert.ok(p.w >= 1.6 - 1e-9 && p.w <= 12 + 1e-9, `${what}: a board ${p.w.toFixed(2)} m long`);
+        assert.ok(b.spans.some(([a, c]) => p.u - p.w / 2 >= a - 1e-6 && p.u + p.w / 2 <= c + 1e-6), `${what}: every board on one stretch of bare wall (${names.length} names)`);
+        if (k) assert.ok(p.u - p.w / 2 >= got.at[k - 1].u + got.at[k - 1].w / 2 + 0.6 - 1e-6, `${what}: boards side by side, never touching`);
+      });
+      // (a lone name on a clear wall hangs in the middle of it)
+      if (names.length === 1 && b.spans.length === 1 && got.k === 10) assert.ok(near(got.at[0].u, Math.max(b.spans[0][0] + got.at[0].w / 2, Math.min(b.spans[0][1] - got.at[0].w / 2, b.u)), 0.2 * (b.spans[0][1] - b.spans[0][0])), `${what}: a lone name in the middle of its wall`);
+    });
+  }
+  const total = Object.values(kinds).reduce((a, c) => a + c, 0);
+  assert.ok(total > 5000 && none < total * 0.02, `nearly every building has a wall for its name (${total}, ${none} without)`);
+  for (const k of ['home', 'building', 'barn', 'warehouse']) assert.ok(kinds[k] > 20, `${k}s among them (${kinds[k]})`);
+  assert.ok(glassed > 100 && upper > 5 && upper < glassed, `shops carry theirs over the glass (${glassed}), under the upstairs windows where they have them (${upper})`);
+  assert.ok(fitted[0] === total && fitted[1] > total * 0.85 && fitted[2] > total * 0.5 && fitted[3] > total * 0.1 && fitted[3] < fitted[2], `and the boards fit: a short name everywhere, a long one nearly so, three on most, six only on a long wall (${fitted.join(', ')} of ${total})`);
+});
+
+test('every business in the county has its name on a real wall of its building, or on a post where there is no room', () => {
+  const places = [];
+  for (const [lat, lon, cat, name] of rows('businesses.json')) { const p = project(lat, lon, map.size); if (Math.abs(p.x) <= map.size / 2 && Math.abs(p.z) <= map.size / 2) places.push({ x: p.x, z: p.z, cat, name }); }
+  const hung = hangNames(map, places);
+  let boards = 0, posts = 0, away = 0, firsts = 0;
+  const byRec = new Map();
+  for (const p of places) {
+    if (!p.rec) { away++; continue; }
+    if (!byRec.has(p.rec)) byRec.set(p.rec, []);
+    byRec.get(p.rec).push(p);
+    assert.ok(p.bld && p.bld.bldg === p.rec.bldg && !p.bld.shop && p.reach <= 32, `${p.name}: in a building within reach of where it is on the map`);
+  }
+  for (const [r, list] of byRec) {
+    const f = frameOf(r), runs = wallRuns(f.rects), marks = hung.get(r) || [], what = `${r.name || `a ${r.type}`} (${list.map((p) => p.name).join(', ')})`.slice(0, 140);
+    const homey = r.type === 'home' || r.type === 'farmhouse', wins = homey || r.type === 'civic' ? windowsOf(r, f, runs) : [];
+    const on = list.filter((p) => p.board);
+    assert.equal(marks.length, on.length, `${what}: the chunk builder is told of every board`);
+    assert.ok(list.every((p) => p.board || p.board === null || p.board === false), `${what}: every name is hung, posted, or one the building already carries`);
+    const carried = list.filter((p) => p.board !== false).map((p) => signName(p.name));
+    assert.equal(new Set(carried).size, carried.length, `${what}: each name once`);
+    firsts += list.filter((p) => p.wall?.first).length;
+    assert.ok(list.filter((p) => p.wall?.first).length <= 1, `${what}: what is out front of it is laid out once`);
+    list.filter((p) => p.board === null).forEach((p, i, all) => assert.ok(all.some((o) => o.post === i), `${what}: its posts stand in a row, not on one spot`));
+    posts += list.filter((p) => p.board === null).length;
+    on.forEach((p) => {
+      boards++;
+      // The board is on a wall of this building: square to it, just proud of it, within its ends.
+      const B = p.board, [lx, lz] = f.L(B.x, B.z), nx = B.nx * f.ca + B.nz * f.sa, nz = -B.nx * f.sa + B.nz * f.ca;
+      const q = runs.find((o) => near(o.nx, nx, 1e-6) && near(o.nz, nz, 1e-6) && Math.abs((o.nz ? lz : lx) - o.at - (o.nx + o.nz) * (0.04 + BOARD / 2)) < 0.12 && (o.nz ? lx : lz) - B.w / 2 >= o.a + 0.4 - 1e-6 && (o.nz ? lx : lz) + B.w / 2 <= o.b - 0.4 + 1e-6);
+      assert.ok(q, `${what}: ${p.name} hangs flat on one of its outside walls, inside the wall's ends`);
+      const u = q.nz ? lx : lz, mark = marks.find((m) => runs[m[0]] === q && near(m[1], u - B.w / 2, 0.01) && near(m[2], u + B.w / 2, 0.01) && near(m[3], B.y, 0.01) && near(m[4], B.y + B.h, 0.01));
+      assert.ok(mark, `${what}: ${p.name}: the same stretch of wall the chunk builder keeps clear`);
+      assert.ok(B.w >= 1.6 - 1e-9 && B.w <= 12 + 1e-9 && B.h >= 0.45 - 1e-9 && B.h <= 1 + 1e-9, `${what}: ${p.name}: a board ${B.w.toFixed(1)} by ${B.h.toFixed(2)} m`);
+      assert.ok(B.y >= r.pad + 2.3 && B.y + B.h <= (r.roof ? r.top - 0.1 : r.type === 'building' || r.type === 'civic' ? r.top + 0.6 : r.top - 0.4) + 1e-9, `${what}: ${p.name}: over head height, under the roof line`);
+      for (const w of wins) if (w.run === q && u - B.w / 2 < w.u + WIN.w / 2 + 0.12 && u + B.w / 2 > w.u - WIN.w / 2 - 0.12) assert.ok(w.y + w.h + 0.1 <= B.y + 1e-9 || w.y - 0.2 >= B.y + B.h - 1e-9, `${what}: ${p.name}: not across a window`);
+      for (const d of r.doors || []) { const [dx, dz] = f.L(d.x, d.z); if (Math.abs((q.nz ? dz : dx) - q.at) < 0.5 && Math.abs((q.nz ? dx : dz) - u) < B.w / 2 + 0.93) assert.ok((d.top ?? r.pad + 2.42) + 0.16 <= B.y + 1e-9, `${what}: ${p.name}: not across a door frame`); }
+    });
+    marks.forEach((m, i) => { for (let j = 0; j < i; j++) if (marks[j][0] === m[0]) assert.ok(m[1] >= marks[j][2] + 0.5 || m[2] <= marks[j][1] - 0.5, `${what}: two boards never touch`); });
+  }
+  // The names on posts: each post on the shoulder, never in a road, and clear of anything solid.
+  let wanted = 0, stood = 0;
+  for (const p of places) {
+    if (p.bld ? !(p.rec && p.board === null) : false) continue;
+    wanted++;
+    const s = postOf(map, p);
+    if (!s) continue;
+    stood++;
+    const n = roadPoint(map, s[0], s[1], 30);
+    assert.ok(!n || n.d >= (n.r.width || 8) / 2 + 1.2 - 1e-6, `${p.name}: its post is off the road`);
+    assert.ok(!map.grid.near(s[0], s[1], 6).some((b) => b.h > 1 && s[0] > b.minX - 0.8 && s[0] < b.maxX + 0.8 && s[1] > b.minZ - 0.8 && s[1] < b.maxZ + 0.8), `${p.name}: its post is clear of anything solid`);
+    assert.ok(Math.hypot(s[0] - p.x, s[1] - p.z) < 70, `${p.name}: its post is near where it is on the map`);
+  }
+  assert.ok(wanted > 30 && stood >= wanted * 0.9, `the posts have somewhere to stand (${stood} of ${wanted})`);
+  assert.ok(boards > 250 && posts <= boards * 0.05, `the names are on the buildings (${boards} boards, ${posts} on posts)`);
+  assert.equal(firsts, [...byRec.values()].filter((l) => l.some((p) => p.wall)).length, 'one front to a building');
+  assert.ok(away > 20 && away < places.length / 3, `the rest have no building near them: a post by the road (${away})`);
+});
+
+test('the page\'s own modules import every sign helper they call (they load in no test, only in the game)', () => {
+  const made = Object.keys(signs);
+  for (const file of ['towns.js', 'worldview.js']) {
+    const src = fs.readFileSync(new URL(`../client/${file}`, import.meta.url), 'utf8');
+    const got = (src.match(/import \{([^}]+)\} from '\/signs\.js';/)?.[1] || '').split(',').map((n) => n.trim()).filter(Boolean);
+    assert.ok(got.length, `${file} takes its sign helpers from signs.js`);
+    for (const n of got) assert.ok(made.includes(n), `${file} imports ${n}: signs.js has it`);
+    for (const n of made) {
+      const used = new RegExp(`(?<![\\w.$'"/])${n}(?![\\w$'"])`).test(src.replace(/import \{[^}]+\} from '[^']+';/g, '').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, ''));
+      const own = new RegExp(`\\b(?:const|let|function)\\s+${n}\\b|[{,]\\s*${n}\\s*[,}=]`).test(src.replace(/import \{[^}]+\} from '[^']+';/g, ''));
+      if (used && !own) assert.ok(got.includes(n), `${file} calls ${n}: it imports it`);
+    }
+  }
 });
 
 test('a shop\'s glass front never runs across a doorway, and is the same glass inside and out', () => {

@@ -18,6 +18,7 @@ import {
   pushHomeRoof, SHACK_RISE, SHACK_EAVE, INSIDE_BUFS, OUTSIDE_BUFS,
 } from '/chunkgeo.js';
 import { ceilingTileTexture, floorTileTexture, concreteTexture, artSheet } from '/roomtex.js';
+import { shopRoad } from '/signs.js';
 export { SKY_TOP, SKY_HORIZON, pushBox, pushLadder, pushRoof, pushFlatRoof, pushStorefront, pushHouseDetail, pushFurniture } from '/chunkgeo.js';
 
 /** An office-style wall: a wide dark window per 4 m of wall. */
@@ -1099,14 +1100,7 @@ vBlade = position.y;
     for (const b of list) (isChunkBox(b) ? boxes : apart).push(b);
     const bldgs = (buildingsIn.get(key(cx, cz)) || []).map((r0) => {
       const r = r0.rects && r0.pad !== undefined ? { ...r0, furn: furnitureOf(r0), yard: yardOf(r0) } : r0;
-      if (!(r.type === 'building' && r.top - (r.floor ?? 0) > 2.8)) return r;   // (a shop's glass front faces the road; a public building has windows all round instead)
-      const cxr = (r.minX + r.maxX) / 2, czr = (r.minZ + r.maxZ) / 2;
-      let front = null, nd = 60;
-      for (const q of map.roadsNear(cxr, czr, 60)) {
-        const dx = q.x2 - q.x1, dz = q.z2 - q.z1, l2 = dx * dx + dz * dz || 1, u = Math.max(0, Math.min(1, ((cxr - q.x1) * dx + (czr - q.z1) * dz) / l2));
-        const px = q.x1 + dx * u, pz = q.z1 + dz * u, d = Math.hypot(px - cxr, pz - czr);
-        if (d < nd) { nd = d; front = { x: px, z: pz }; }
-      }
+      const front = shopRoad(map, r);   // (a shop's glass front faces the road; a public building has windows all round instead)
       return front ? { ...r, front } : r;
     });
     return { req: { boxes, bldgs, homes: homesIn.get(key(cx, cz)) || [], ownHouse: ownHouseId }, apart };

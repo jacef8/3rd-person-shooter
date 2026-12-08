@@ -198,7 +198,7 @@ export function pushStorefront(buf, glass, r, toward, litGlass = glass) {
     at(buf, d.u, 0.06, d.top, 0.14, 1.86, 0.09, FRAME);
   }
   // Awning (most shops have one) over the front: the canopy and a hanging front edge, kept under the
-  // business sign (towns.js puts it from 3.4 m up). Faded where nobody has had it down in two years;
+  // business sign (interior.js nameBands: from 3.3 m up). Faded where nobody has had it down in two years;
   // gone, or half gone, from a shop that is derelict.
   if (seed % 3 !== 0 && !(cond === 2 && (seed >>> 5) % 2 === 0)) {
     const ay = Math.min(y0 + gh + 0.16, floor + 3.08), col = weathered(AWNINGS[seed % AWNINGS.length], cond), half = cond === 2 && (seed >>> 7) % 2 === 0;

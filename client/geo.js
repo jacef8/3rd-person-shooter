@@ -121,5 +121,18 @@ export function frameOf(r) {
   const box = (buf, lx, lz, hw, hd, y0, h, c, noBottom = false) => pushBox(buf, { ang: r.ang || 0, ca, sa, cx: ox + lx * ca - lz * sa, cz: oz + lx * sa + lz * ca, hw, hd, y0, h }, c, 0, noBottom);
   return { ca, sa, ox, oz, rects, W, L, box, ang: r.ang || 0 };
 }
+/**
+ * The nearest point of road to (x, z), nearer than `reach` metres: { x, z, d, r } (`d`: how far off it
+ * is; `r`: the piece of road it is on). Null without one. `map`: anything with the map's roadsNear.
+ */
+export function roadPoint(map, x, z, reach) {
+  let best = null, bd = reach;
+  for (const r of map.roadsNear(x, z, reach)) {
+    const dx = r.x2 - r.x1, dz = r.z2 - r.z1, l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - r.x1) * dx + (z - r.z1) * dz) / l2));
+    const px = r.x1 + dx * t, pz = r.z1 + dz * t, d = Math.hypot(px - x, pz - z);
+    if (d < bd) { bd = d; best = { x: px, z: pz, d, r }; }
+  }
+  return best;
+}
 // (The outside walls of a building: shared with the map, which stands things against them.)
 export { wallRuns } from '../shared/bldg.js';
