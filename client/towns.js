@@ -336,13 +336,6 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
           paved.push([foot.cx, foot.cz, foot.ca, foot.sa, n2[0], n2[1], a0, a1, b0, b1]);
         }
         if (fore === 1 && depth >= 8) for (let k = -Math.floor(wideL / 3); k <= Math.floor(wideL / 3); k++) stripes.push([fx + ux * (k * 3 + 1.5) + nx * 4.5, fz + uz * (k * 3 + 1.5) + nz * 4.5, Math.atan2(nx, nz)]);
-        // (And just inside the front wall, only where the ground stands above the floor: a neighbour a few
-        // metres off on a higher pad lifts it there (shared/terrain.js: the ground is sampled every 8 m, and
-        // the nearer pad wins the sample between them), and it would show as a strip of lawn in the room.)
-        if (bz.rec) {
-          const r = bz.rec, up = (x, z) => insideBuilding(r, x, z, 0) && ground(x, z) > r.pad + 0.045;
-          drape(walk, ground, [fx - ux * along - nx * 2.4, fz - uz * along - nz * 2.4], [ux, uz], [nx, nz], along * 2, 2.4, 0.6, (x, z) => !(up(x, z) || up(x + 0.6, z) || up(x - 0.6, z) || up(x, z + 0.6) || up(x, z - 0.6)));
-        }
       }
       if (pumps) {
         const gx = fx + nx * 10, gz = fz + nz * 10, gy = ground(gx, gz);

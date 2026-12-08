@@ -5,7 +5,7 @@
 // seed and size and the client rebuilds the identical world. Generation therefore only uses
 // + - * / and the seeded RNG (no Math.sin etc., which can differ between JS engines).
 
-import { createTerrain, biomeName, DEEP_WATER, MAX_STEP_SLOPE, BRIDGE_DECK, DECK_HALF, PAD_MARGIN, RELIEF, COVER } from './terrain.js';
+import { createTerrain, biomeName, levelPads, padClaims, padDrop, padLevelAt, DEEP_WATER, MAX_STEP_SLOPE, BRIDGE_DECK, DECK_HALF, PAD_MARGIN, RELIEF, COVER } from './terrain.js';
 import { polyDist, lakeDepth, segDist, project, REAL_SIZE } from './geography.js';
 import RIVER from './data/river.json' with { type: 'json' };
 import EXTRA from './data/real-extra.json' with { type: 'json' };
@@ -237,6 +237,24 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
    * height (a town's flattened ground); leave it null to sit the building on the terrain.
    */
   const STOREY = 3.4, WALL = 0.3, DOOR_W = 1.6, DOOR_H = 2.4;
+  /**
+   * Where along a wall a door's step has level ground to stand on, for a building that stands over lower
+   * ground on one side (terrain.js padClaims). `level(x0, z0, x1, z1)`: is the ground under this piece of
+   * the building's own frame at its floor's level; the wall runs along x at z = `at` (`alongX`) or along
+   * z at x = `at`, from `a` to `b`, with the outside on its `out` (+1 or -1) side.
+   */
+  const doorSpots = (level, alongX, at, a, b, out) => {
+    const far = at + out * 1.55, lo = Math.min(at, far), hi = Math.max(at, far), spots = [];
+    for (let c = a + DOOR_W / 2 + 0.7; c <= b - DOOR_W / 2 - 0.7 + 1e-9; c += 0.25) if (alongX ? level(c - 1.1, lo, c + 1.1, hi) : level(lo, c - 1.1, hi, c + 1.1)) spots.push(c);
+    return spots;
+  };
+  /** Has this pad's building a wall with level ground outside for a door, with the samples as `lie` gives them? (One too small to walk into, or with no wall long enough for a door, wants none.) */
+  const canDoor = (f, lie) => {
+    const rects = f.rects || [[-f.w / 2, -f.d / 2, f.w / 2, f.d / 2]];
+    if (Math.max(...rects.map((q) => q[2])) - Math.min(...rects.map((q) => q[0])) < 5 || Math.max(...rects.map((q) => q[3])) - Math.min(...rects.map((q) => q[1])) < 5) return true;
+    const runs = wallRuns(rects).filter((r) => r.len >= DOOR_W + 1.4);
+    return !runs.length || runs.some((r) => doorSpots((x0, z0, x1, z1) => padLevelAt(f, lie, half, x0, z0, x1, z1), !!r.nz, r.at, r.a, r.b, r.nx + r.nz).length);
+  };
   // `inF` on a wall: which of the box's own faces look into a room (1: +x, 2: -x, 4: +z, 8: -z), so the
   // inside of a wall can be finished as a room's wall and not as the outside of the building.
   const IN_FACE = { n: 4, s: 8, w: 1, e: 2 };
@@ -409,11 +427,14 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     // A building within half a degree of square to the map is built square to it: its walls are then plain
     // boxes (orientedBox), and laying it out turned by that hair would leave the ends of a long wall a
     // foot off the line everything else about the building (its rooms, its glass, its roof) is drawn on.
+    // (terrain.js padTurn: the ground under it is given out by its walls as they're built.)
     if (Math.abs(ang) < 0.008) ang = 0;
     const ca = Math.cos(ang), sa = Math.sin(ang);
     const W = (lx, lz) => [cx + lx * ca - lz * sa, cz + lx * sa + lz * ca];
     const y0 = base - opts.sink, storey = STOREY + opts.sink, total = h + opts.sink;
     const bldg = buildings.length + boxes.length * 7919;
+    // (`deep`: how much further down its outside walls go, on a building that stands over lower ground on one side: to under the lowest of it)
+    const deep = opts.deep || 0;
     // `look`: what its paint, brick or siding and roof are picked by. The building's row in the county
     // data, which never changes (bldg moves whenever anything earlier in the map is added or taken away).
     const look = opts.si ?? bldg;
@@ -432,10 +453,10 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     const corners = rects.flatMap(([x0, z0, x1, z1]) => [W(x0, z0), W(x1, z0), W(x0, z1), W(x1, z1)]);
     const bb = { minX: Math.min(...corners.map((q) => q[0])), maxX: Math.max(...corners.map((q) => q[0])), minZ: Math.min(...corners.map((q) => q[1])), maxZ: Math.max(...corners.map((q) => q[1])) };
     // Too small to walk into: a solid block per piece.
-    if (lx1 - lx0 < 5 || lz1 - lz0 < 5) { for (const [x0, z0, x1, z1] of rects) obox(x0, z0, x1, z1, total, y0); return null; }
+    if (lx1 - lx0 < 5 || lz1 - lz0 < 5) { for (const [x0, z0, x1, z1] of rects) obox(x0, z0, x1, z1, total + deep, y0 - deep); return null; }
     const oneStorey = total < storey + 1;
     const wallH = oneStorey ? total - 0.3 : storey;
-    const rec = { ...bb, cx, cz, ang, rects, type, floor: y0, pad: base, doors: [], top: y0 + (oneStorey ? wallH + 0.3 : total), ceil: y0 + wallH, roof: opts.roof || null, bldg, look, real: 1, ...(opts.name ? { name: opts.name } : {}), ...(opts.si != null ? { si: opts.si } : {}) };
+    const rec = { ...bb, cx, cz, ang, rects, type, floor: y0, pad: base, doors: [], top: y0 + (oneStorey ? wallH + 0.3 : total), ceil: y0 + wallH, roof: opts.roof || null, bldg, look, real: 1, ...(opts.name ? { name: opts.name } : {}), ...(opts.si != null ? { si: opts.si } : {}), ...(deep ? { foot: +(y0 - deep).toFixed(2) } : {}) };
     buildings.push(rec);
     // Outside walls: each piece's edges, minus where another piece carries on past them.
     const EPS = 0.05, runs = [];
@@ -460,18 +481,24 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
     });
     // Doorways: one in a small building, two in a bigger one (on different sides when it can).
     const area = rects.reduce((t, [x0, z0, x1, z1]) => t + (x1 - x0) * (z1 - z0), 0);
-    const fit = runs.filter((r) => r.len >= DOOR_W + 1.4).sort((p, q) => q.len - p.len);
+    const OUT = { n: [0, -1], s: [0, 1], w: [-1, 0], e: [1, 0] };
+    // A building that stands over lower ground on one side (opts.level: a house on a slope, on its
+    // foundation) has its doors where the ground outside is at the floor's level: the places along each
+    // wall where a door's step has level ground to stand on.
+    const spots = opts.level ? new Map(runs.map((r) => [r, doorSpots(opts.level, r.along === 'x', r.at, r.a, r.b, OUT[r.side][0] + OUT[r.side][1])])) : null;
+    const anySpot = spots && [...spots.values()].some((l) => l.length);   // (none at all: its doors go where they would have)
+    const fit = runs.filter((r) => r.len >= DOOR_W + 1.4 && (!anySpot || spots.get(r).length)).sort((p, q) => q.len - p.len);
     const doorRuns = new Set();
     if (fit.length) {
       doorRuns.add(fit[Math.floor(rand() * Math.min(2, fit.length))]);
       if (area >= 100) { const other = fit.find((r) => !doorRuns.has(r) && ![...doorRuns].some((d) => d.side === r.side)); if (other) doorRuns.add(other); }
     }
-    const OUT = { n: [0, -1], s: [0, 1], w: [-1, 0], e: [1, 0] };
     const doorAt = [], doorL = [];   // each doorway: [along, centre], and its point, in the building's frame
     for (const r of runs) {
       // A wall piece along this run, `WALL` thick, on the inside of the line.
       const seg = (a, b, yy, hh) => {
         if (b - a < 0.05) return;
+        if (yy === y0) { yy -= deep; hh += deep; }
         const inF = { inF: IN_FACE[r.side] };
         if (r.side === 'n') obox(a, r.at, b, r.at + WALL, hh, yy, inF);
         else if (r.side === 's') obox(a, r.at - WALL, b, r.at, hh, yy, inF);
@@ -479,7 +506,9 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
         else obox(r.at - WALL, a, r.at, b, hh, yy, inF);
       };
       if (!doorRuns.has(r)) { seg(r.a, r.b, y0, wallH); continue; }
-      const c = r.a + r.len * (0.3 + rand() * 0.4), da = c - DOOR_W / 2, db = c + DOOR_W / 2;
+      let c = r.a + r.len * (0.3 + rand() * 0.4);
+      if (anySpot) c = spots.get(r).reduce((best, v) => (Math.abs(v - c) < Math.abs(best - c) ? v : best));
+      const da = c - DOOR_W / 2, db = c + DOOR_W / 2;
       doorAt.push([r.along, c]);
       doorL.push(r.along === 'x' ? [c, r.at] : [r.at, c]);
       seg(r.a, da, y0, wallH);
@@ -488,7 +517,7 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       const [dx, dz] = r.along === 'x' ? W(c, r.at + inward) : W(r.at + inward, c);
       const [ox, oz] = OUT[r.side];
       // The door's centre, which way is out, and the angle of the wall it sits in.
-      const top = Math.max(terrain.exact(dx, dz), base) + DOOR_H;   // (from the floor or the ground there, whichever is higher: never a lintel at head height)
+      const top = base + DOOR_H;   // (the ground at a doorway is the floor's own level: terrain.js padSamples)
       rec.doors.push({ x: dx, z: dz, out: [ox * ca - oz * sa, ox * sa + oz * ca], ang: r.along === 'x' ? ang : ang + Math.PI / 2, top });
       if (y0 + wallH - top > 0.05) seg(da, db, top, y0 + wallH - top);
     }
@@ -525,7 +554,7 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
         const [wx, wz] = W(lx, lz);
         const top = rec.top;
         const lb = orientedBox(wx, wz, r.along === 'x' ? 0.35 : D / 2, r.along === 'x' ? D / 2 : 0.35, ang,
-          { id: boxes.length, h: top - y0 + 0.15, y0, type: 'ladder', ladderTop: top, ladderIn: [-(ox * ca - oz * sa), -(ox * sa + oz * ca)], bldg, real: 1 });
+          { id: boxes.length, h: top - y0 + 0.15 + deep, y0: y0 - deep, type: 'ladder', ladderTop: top, ladderIn: [-(ox * ca - oz * sa), -(ox * sa + oz * ca)], bldg, real: 1 });
         boxes.push(lb); grid.insert(lb);
         rec.ladder = [+lx.toFixed(2), +lz.toFixed(2)];   // (where it stands, in the building's frame: no window is drawn behind it, client/interior.js windowsOf)
       }
@@ -619,6 +648,7 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
   terrain.setFlats(townFlats);
   // Every real building stands on a level pad cut into (or built up on) the real ground.
   const realPads = [];
+  let padLie = null;
   if (realStructs) {
     for (const row of real.structures) {
       if (!row) { realPads.push(null); continue; }   // taken out in the map editor (shared/edits.js)
@@ -634,6 +664,21 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       // Not in the water, and not on a slope too steep to cut a pad into (hills are drawn RELIEF x taller).
       realPads.push(minX > -half + 30 && maxX < half - 30 && minZ > -half + 30 && maxZ < half - 30 && lo > 0.3 && hi - lo < 4 * RELIEF + 0.15 * Math.max(w, d)
         ? { minX, minZ, maxX, maxZ, x, z, w, d, ang, rects: row[8] || null, elev: Math.round((hs.reduce((a, b) => a + b) / 5) * 100) / 100, margin: PAD_MARGIN, pad: 1 } : null);
+    }
+    // Close neighbours stand on one level (terrain.js levelPads): the ground between them can't step.
+    const pads = realPads.filter(Boolean), must = new Set();
+    for (let round = 0; ; round++) {
+      levelPads(pads, half, undefined, undefined, must);
+      // How the ground will lie once they're built: a pad whose walls stand over a sample a lower neighbour
+      // has (too far apart in level to share one) stands over lower ground on that side by `drop`.
+      padLie = padClaims(pads, half);
+      for (const f of pads) f.drop = padDrop(f, padLie, half);
+      // Its doors go where the ground outside is level (realShell). One with no such place at any wall
+      // (a small house hard against a lower neighbour) is put on its neighbours' level after all.
+      const stuck = round < 3 ? pads.filter((f) => f.drop > 0.02 && !must.has(f) && !canDoor(f, padLie)) : [];
+      if (!stuck.length) break;
+      for (const f of stuck) must.add(f);
+      for (const f of pads) if (f.elev0 !== undefined) { f.elev = f.elev0; delete f.elev0; }
     }
     terrain.setFlats([...townFlats, ...realPads.filter(Boolean)]);
   }
@@ -1110,13 +1155,16 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
       const pitched = type === 'home' || type === 'farmhouse' || type === 'barn' || (type === 'civic' && area < 1200);
       // Pieces in the building's own frame (one rectangle, or the L / T / wings of the real outline).
       const rects = pad.rects || [[-w / 2, -d / 2, w / 2, d / 2]];
-      realShell(x, z, pad.ang, rects, h, type, n++ % 2 === 0 ? zone : null, pad.elev, { roof: pitched ? 'gable' : null, name: name || undefined, sink: 0.6, si, ladder: !pitched && (type === 'building' || type === 'civic') && area0 >= 60 });
+      realShell(x, z, pad.ang, rects, h, type, n++ % 2 === 0 ? zone : null, pad.elev, { roof: pitched ? 'gable' : null, name: name || undefined, sink: 0.6, deep: Math.max(0, +(pad.drop - 0.2).toFixed(2)), level: pad.drop > 0.02 ? (x0, z0, x1, z1) => padLevelAt(pad, padLie, half, x0, z0, x1, z1) : null, si, ladder: !pitched && (type === 'building' || type === 'civic') && area0 >= 60 });
       pad.built = 1;
       realBuildings.push(1);
     }
-    // Ground under overlapping pads now goes to the one with a building on it (terrain.flattened):
-    // set the flats again so heights already worked out are worked out afresh.
+    // The ground under each building is now its own, dead level with its floor, and ground under
+    // overlapping pads goes to the one with a building on it (terrain.js padSamples, flattened): set
+    // the flats again so heights already worked out are worked out afresh.
     terrain.setFlats([...townFlats, ...realPads.filter(Boolean)]);
+    padLie = null;   // (only the building of them asked)
+    for (const f of realPads) if (f) f.ps0 = f.ps1 = null;   // (terrain.js samplesOf: no longer asked for)
   }
 
   /** A real building's front door: the doorway facing the nearest road. */
@@ -1616,7 +1664,8 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
           if (x0 < mx + ax && x1 > mx - ax && z0 < mz + az && z1 > mz - az) return false;
         }
         const [wx, wz] = W((x0 + x1) / 2, (z0 + z1) / 2), cs = [W(x0, z0), W(x1, z0), W(x0, z1), W(x1, z1)];
-        const gc = terrain.exact(wx, wz), hs = cs.map(([x, z]) => terrain.exact(x, z)), lo = Math.min(gc, ...hs), hi = Math.max(gc, ...hs);
+        // (the ground as it's drawn, not the smooth lie of the land: by a house that stands over lower ground on this side, that's well below its floor)
+        const gc = terrain.drawnOnce(wx, wz), hs = cs.map(([x, z]) => terrain.drawnOnce(x, z)), lo = Math.min(gc, ...hs), hi = Math.max(gc, ...hs);
         if (hi - lo > 0.3 || Math.abs(gc - r.pad) > 0.5 || lo < 0.5) return false;                                               // level ground at the building's own level, and dry
         if (roadDist(wx, wz, 16) < 1.5 + Math.max(Lk, Dk) / 2 || nearRail(wx, wz, 4) || nearLoot(wx, wz, 1.4)) return false;
         const bx0 = Math.min(...cs.map((c) => c[0])), bx1 = Math.max(...cs.map((c) => c[0])), bz0 = Math.min(...cs.map((c) => c[1])), bz1 = Math.max(...cs.map((c) => c[1]));

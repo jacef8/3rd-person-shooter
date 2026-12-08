@@ -224,6 +224,7 @@ export function pushStorefront(buf, glass, r, toward, litGlass = glass) {
  * lamp on behind them after dark.
  */
 export const TRIM = [0.93, 0.92, 0.88], SILL = [0.86, 0.85, 0.8], STOOP = [0.62, 0.61, 0.58], FOUND = [0.46, 0.45, 0.43], PANE = [0.06, 0.08, 0.1];
+const DOORSTEP = [0.4, 0.4, 0.41], DOORSTEP_WOOD = [0.36, 0.28, 0.2];   // the step in a doorway: metal or stone, and a house's worn board
 const STONE = [0.82, 0.8, 0.74], PLINTH = [0.4, 0.4, 0.39];   // a public building's window surrounds and the course round its foot
 export const SHUTTERS = [[0.13, 0.22, 0.16], [0.1, 0.11, 0.12], [0.14, 0.2, 0.34], [0.42, 0.13, 0.1], [0.36, 0.33, 0.28]];
 export const DOORS = [[0.42, 0.13, 0.1], [0.1, 0.11, 0.12], [0.14, 0.2, 0.34], [0.93, 0.92, 0.88], [0.4, 0.28, 0.16], [0.13, 0.3, 0.2]];
@@ -389,7 +390,7 @@ export function pushHouseDetail(buf, glass, r, roofColor, litGlass = glass) {
   const rects = r.rects || [[r.minX, r.minZ, r.maxX, r.maxZ]];
   const turned = !!r.rects, ca = turned ? Math.cos(r.ang) : 1, sa = turned ? Math.sin(r.ang) : 0, ox = turned ? r.cx : 0, oz = turned ? r.cz : 0;
   // (`floor`: where its walls start, below the ground on a real building; `fy`: the ground at its walls, the level of its floor)
-  const seed = hash(r.look ?? r.bldg ?? 7), floor = r.floor ?? 0, fy = r.pad ?? floor, wallTop = r.top - (r.roof ? 0 : 0.3), wallH = wallTop - floor;
+  const seed = hash(r.look ?? r.bldg ?? 7), floor = r.floor ?? 0, foot = r.foot ?? floor, fy = r.pad ?? floor, wallTop = r.top - (r.roof ? 0 : 0.3), wallH = wallTop - floor;
   if (wallH < 2.2) return;
   const cd = r.real ? condOf(r) : 0, trim = weathered(TRIM, cd), sill = weathered(SILL, cd), stoop = weathered(STOOP, cd);
   const box = (b, lx, lz, hw, hd, y0, h, c) => pushBox(b, { ang: r.ang || 0, ca, sa, cx: ox + lx * ca - lz * sa, cz: oz + lx * sa + lz * ca, hw, hd, y0, h }, c, 0);
@@ -407,15 +408,16 @@ export function pushHouseDetail(buf, glass, r, roofColor, litGlass = glass) {
     // The doors on this run.
     const here = doors.map((q, i) => [q, doorTops[i]]).filter(([[lx, lz]]) => (run.nz ? Math.abs(lz - run.at) < 0.5 && lx > run.a && lx < run.b : Math.abs(lx - run.at) < 0.5 && lz > run.a && lz < run.b));
     const onThis = here.map(([[lx, lz]]) => (run.nz ? lx : lz));
-    // Foundation: a course or two of block under the wall, from below the ground to a foot above it, open at each doorway.
+    // Foundation: a course or two of block under the wall, from below the ground to a foot above it, open at each doorway
+    // (a house that stands over lower ground on one side: down to under the lowest of it, `r.foot`).
     let spans = [[run.a - 0.06, run.b + 0.06]];
     for (const u of onThis) spans = spans.flatMap(([a, b]) => (u + 0.8 <= a || u - 0.8 >= b ? [[a, b]] : [[a, u - 0.8], [u + 0.8, b]].filter(([p, q]) => q - p > 0.1)));
-    for (const [a, b] of spans) onRun(buf, run, (a + b) / 2, 0.06, floor - 0.7, fy + 0.26 - (floor - 0.7), b - a, 0.12, FOUND);
+    for (const [a, b] of spans) onRun(buf, run, (a + b) / 2, 0.06, foot - 0.7, fy + 0.26 - (foot - 0.7), b - a, 0.12, FOUND);
     // Corner boards at the ends.
     for (const u of [run.a + 0.06, run.b - 0.06]) onRun(buf, run, u, 0.05, floor + 0.1, wallH - 0.1, 0.16, 0.06, trim);
     // A frieze board under the eaves.
     onRun(buf, run, (run.a + run.b) / 2, 0.05, wallTop - 0.28, 0.22, run.len, 0.05, trim);
-    // The frame goes round the real opening (its top follows the ground at the door, as the wall does);
+    // The frame goes round the real opening (the wall's own doorway: shared/world.js realShell);
     // in front of it a concrete stoop, a boot's sole above the grass.
     here.forEach(([, top], i) => {
       const u = onThis[i];
@@ -637,6 +639,13 @@ export function buildChunkBuffers({ boxes, bldgs, homes = [], ownHouse = null })
       for (const [x0, z0, x1, z1] of r.rects) {
         const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
         pushBox(B.plain, { ang: r.ang, ca, sa, cx: r.cx + mx * ca - mz * sa, cz: r.cz + mx * sa + mz * ca, hw: (x1 - x0) / 2 - 0.2, hd: (z1 - z0) / 2 - 0.2, y0: r.pad - 0.3, h: 0.34 }, FLOOR_COLORS[r.type] || FLOOR_DEFAULT, 0, false, 0, null, { faces: [null, null, null, null, top] });
+      }
+      // A doorstep in each doorway. The floor stops short of the outside of the wall (it would show through
+      // it), and in a doorway that left the ground to be seen between the floor and the step outside: a
+      // strip of lawn across the door of a shop.
+      for (const d of r.doors || []) {
+        const a = d.ang ?? (d.out[0] === 0 ? 0 : Math.PI / 2);
+        pushBox(B.plain, { ang: a, ca: Math.cos(a), sa: Math.sin(a), cx: d.x + d.out[0] * 0.03, cz: d.z + d.out[1] * 0.03, hw: 0.8, hd: 0.15, y0: r.pad - 0.3, h: 0.346 }, r.type === 'home' || r.type === 'farmhouse' ? DOORSTEP_WOOD : DOORSTEP, 0);
       }
       pushRooms(B, r);
     } else if (r.pad !== undefined) pushBox(B.plain, { minX: r.minX + 0.2, minZ: r.minZ + 0.2, maxX: r.maxX - 0.2, maxZ: r.maxZ - 0.2, y0: r.pad - 0.3, h: 0.34 }, FLOOR_COLORS[r.type] || FLOOR_DEFAULT, 0);

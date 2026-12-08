@@ -40,12 +40,16 @@ const step = (c) => c.you?.tut?.step;
 async function press(c, kind, done, ms = 30000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
+    if (done()) return;
     const n = c.msgs.length;
     c.send({ t: 'interact' });
     const started = await until(() => c.msgs.slice(n).find((m) => m.t === 'hack' && m.kind === kind), 1500).catch(() => null);
     if (!started) continue;
     await until(() => done() || c.msgs.slice(n).find((m) => m.t === 'hack' && m.done), 15000);
-    if (done()) return;
+    // (The channel's "done" is sent a moment ahead of the player's own state, which is what says the step
+    // was passed: wait for that before deciding it didn't take. Pressing E again here would open the door
+    // of the home just claimed, and nothing after that would ever look.)
+    if (await until(done, 2500).catch(() => false)) return;
   }
   throw new Error(`timed out pressing E (${kind})`);
 }

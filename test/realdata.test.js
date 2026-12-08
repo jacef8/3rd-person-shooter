@@ -41,15 +41,41 @@ test('the real-world map: ground, river, bridge, buildings and roads all line up
   const kinds = built.reduce((a, b) => (a[b.type] = (a[b.type] || 0) + 1, a), {});
   assert.ok(kinds.home > 4000 && kinds.barn > 300 && kinds.building > 100 && kinds.civic > 10, JSON.stringify(kinds));
   assert.ok(built.every((b) => b.doors.length >= 1), 'every one has a doorway');
-  let level = 0;
+  // Every floor is dead level, and the ground as it's drawn is never above one. (The ground's samples are
+  // 8 m apart: close neighbours share a level, each building has the samples under it, and the few too
+  // far apart in level to share one stand on a foundation over the lower ground: terrain.js levelPads.)
+  const over = [];
   for (const b of built) {
-    // Corners (a metre in) and the middle of its real outline, turned as the building is.
+    // All over each piece of its real outline, a hand in from its walls, turned as the building is.
     const ca = Math.cos(b.ang || 0), sa = Math.sin(b.ang || 0), cx = b.cx ?? (b.minX + b.maxX) / 2, cz = b.cz ?? (b.minZ + b.maxZ) / 2;
-    const [x0, z0, x1, z1] = (b.rects || [[b.minX - cx, b.minZ - cz, b.maxX - cx, b.maxZ - cz]]).reduce((a, r) => ((r[2] - r[0]) * (r[3] - r[1]) > (a[2] - a[0]) * (a[3] - a[1]) ? r : a));
-    const hs = [[x0 + 1, z0 + 1], [x1 - 1, z0 + 1], [x0 + 1, z1 - 1], [x1 - 1, z1 - 1], [(x0 + x1) / 2, (z0 + z1) / 2]].map(([lx, lz]) => T.height(cx + lx * ca - lz * sa, cz + lx * sa + lz * ca));
-    if (Math.max(...hs) - Math.min(...hs) < 0.25 && Math.abs(hs[4] - b.pad) < 0.25) level++;
+    let low = 0;
+    for (const [x0, z0, x1, z1] of b.rects || [[b.minX - cx, b.minZ - cz, b.maxX - cx, b.maxZ - cz]]) {
+      for (let lx = x0 + 0.1; lx <= x1 - 0.1 + 1e-9; lx += (x1 - x0 - 0.2) / Math.ceil((x1 - x0) / 1.5)) for (let lz = z0 + 0.1; lz <= z1 - 0.1 + 1e-9; lz += (z1 - z0 - 0.2) / Math.ceil((z1 - z0) / 1.5)) {
+        const x = cx + lx * ca - lz * sa, z = cz + lx * sa + lz * ca, g = T.drawn(x, z) - b.pad;
+        if (Math.abs(T.height(x, z) - b.pad) > 0.005) assert.fail(`a ${b.type} at ${cx.toFixed(0)}, ${cz.toFixed(0)}: you stand ${(T.height(x, z) - b.pad).toFixed(2)} m off its floor`);
+        if (g > 0.005) assert.fail(`a ${b.type} at ${cx.toFixed(0)}, ${cz.toFixed(0)}: the ground stands ${g.toFixed(2)} m over its floor`);
+        low = Math.min(low, g);
+      }
+    }
+    if (low < -0.02) over.push(b);
   }
-  assert.ok(level / built.length > 0.95, `${level} of ${built.length} floors are level with their pad`);
+  // The ones on a foundation over lower ground: a handful, their walls go down to under it, and their
+  // doors are where the ground outside is at the floor's level (you walk straight in, and out again).
+  assert.ok(over.length > 5 && over.length < 120, `${over.length} of ${built.length} stand over lower ground on one side`);
+  for (const b of over) {
+    const what = `a ${b.type} at ${b.cx.toFixed(0)}, ${b.cz.toFixed(0)} that stands over lower ground`;
+    const walls = map.boxes.filter((q) => q.shell && q.bldg === b.bldg && q.inF && q.inF !== 15), foot = Math.min(...walls.map((q) => q.y0));
+    for (const q of walls) if (q.y0 < b.pad) for (const [x, z] of [[q.minX, q.minZ], [q.maxX, q.minZ], [q.minX, q.maxZ], [q.maxX, q.maxZ], [(q.minX + q.maxX) / 2, (q.minZ + q.maxZ) / 2]]) assert.ok(T.drawn(x, z) > foot + 0.1, `${what}: its walls go down into the ground all round`);
+    assert.ok(b.foot === undefined || Math.abs(b.foot - foot) < 0.011, `${what}: how far down they go is on its record, for whoever draws its foundation`);
+    for (const d of b.doors) {
+      for (const o of [0.3, 0.8, 1.4]) assert.ok(Math.abs(T.height(d.x + d.out[0] * o, d.z + d.out[1] * o) - b.pad) < 0.01, `${what}: the ground outside its door is at its floor`);
+      const from = { x: d.x + d.out[0] * 2, z: d.z + d.out[1] * 2 };
+      const inside = moveWithCollision(from.x, from.z, -d.out[0] * 3.2, -d.out[1] * 3.2, PLAYER_RADIUS, map.grid.near(from.x, from.z, 8), T, T.height(from.x, from.z));
+      assert.ok((inside.x - d.x) * d.out[0] + (inside.z - d.z) * d.out[1] < -0.3 && Math.abs(inside.y - b.pad) < 0.01, `${what}: you walk in at its door, onto its floor`);
+      const out = moveWithCollision(inside.x, inside.z, d.out[0] * 3.2, d.out[1] * 3.2, PLAYER_RADIUS, map.grid.near(from.x, from.z, 8), T, inside.y);
+      assert.ok((out.x - d.x) * d.out[0] + (out.z - d.z) * d.out[1] > 0.8, `${what}: and out again`);
+    }
+  }
   // Landmarks keep their real names; shops and brands don't get one.
   const names = built.filter((b) => b.name).map((b) => b.name);
   for (const n of ['Liberty County Courthouse', 'Bristol City Hall', 'Calhoun County Public Library']) assert.ok(names.includes(n), n);

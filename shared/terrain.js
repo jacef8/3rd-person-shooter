@@ -14,6 +14,8 @@ export const DEEP_WATER = -0.9;     // deeper than this is impassable (you'd nee
 export const MAX_STEP_SLOPE = 1.1;  // rise/run a character can climb (~48°)
 export const PAD_LEVEL = 8.5;       // how far past a building's walls its level pad runs before grading out
 export const PAD_MARGIN = 15;       // …and where the grading ends
+export const PAD_OWN = 1.6;         // how far past its walls the ground is a building's own, dead level with its floor (the stoop at its door stands on it)
+export const PAD_SHARE = 1.5;   // close neighbours are put on one level when none of them has to move further than this from where the land put it
 export const BRIDGE_DECK = 2.5;     // the lowest a bridge deck sits over the water
 export const DECK_HALF = 4.6;       // half the width of a bridge deck you can stand on
 export const BRIDGE_HALF_WIDTH = 16;
@@ -84,6 +86,119 @@ export function parseLandcover(bytes) {
   return { n, step, ox, oz, data: new Uint8Array(bytes.buffer.slice(bytes.byteOffset + 20, bytes.byteOffset + 20 + n * n)) };
 }
 
+/** Does a turned rectangle (its centre, half sizes, and the cosine and sine of its turn) reach into a triangle? */
+function rectReachesTri(cx, cz, hx, hz, ca, sa, tri) {
+  const axes = [[ca, sa], [-sa, ca]];
+  for (let k = 0; k < 3; k++) { const [ax, az] = tri[k], [bx, bz] = tri[(k + 1) % 3]; axes.push([az - bz, bx - ax]); }
+  for (const [nx, nz] of axes) {
+    const c = cx * nx + cz * nz, r = Math.abs(ca * nx + sa * nz) * hx + Math.abs(-sa * nx + ca * nz) * hz;
+    let lo = Infinity, hi = -Infinity;
+    for (const [px, pz] of tri) { const p = px * nx + pz * nz; if (p < lo) lo = p; if (p > hi) hi = p; }
+    if (lo > c + r || hi < c - r) return false;
+  }
+  return true;
+}
+/** The angle a pad's building is built at: one within half a degree of square to the map is built square to it (world.js realShell). */
+const padTurn = (f) => (Math.abs(f.ang || 0) < 0.008 ? 0 : f.ang);
+/**
+ * The ground samples a building stands on: the corners of every triangle of the drawn ground (two to
+ * each 8 m cell, cut from its +x corner to its +z corner: see height()) that the pad's outline reaches,
+ * `margin` metres out from the walls. With every one of them at the pad's level, the ground under the
+ * building and out to the margin is dead level. A set of keys i * 100003 + j, for the sample that
+ * stands at (i * SAMPLE - half, j * SAMPLE - half).
+ */
+export function padSamples(f, half, margin = PAD_OWN) {
+  const out = new Set(), ca = Math.cos(padTurn(f)), sa = Math.sin(padTurn(f));
+  for (const [x0, z0, x1, z1] of f.rects || [[-f.w / 2, -f.d / 2, f.w / 2, f.d / 2]]) {
+    const lx = (x0 + x1) / 2, lz = (z0 + z1) / 2, hx = (x1 - x0) / 2 + margin, hz = (z1 - z0) / 2 + margin;
+    const cx = f.x + lx * ca - lz * sa + half, cz = f.z + lx * sa + lz * ca + half;   // (from the grid's own corner)
+    const ex = Math.abs(ca) * hx + Math.abs(sa) * hz, ez = Math.abs(sa) * hx + Math.abs(ca) * hz;
+    // (a corner of a triangle inside the rectangle: it reaches it, and most do. The rest are measured.)
+    const has = (px, pz) => { const dx = px - cx, dz = pz - cz; return Math.abs(dx * ca + dz * sa) <= hx && Math.abs(dz * ca - dx * sa) <= hz; };
+    for (let i = Math.floor((cx - ex) / SAMPLE); i <= Math.floor((cx + ex) / SAMPLE); i++) for (let j = Math.floor((cz - ez) / SAMPLE); j <= Math.floor((cz + ez) / SAMPLE); j++) {
+      const x = i * SAMPLE, z = j * SAMPLE, X = x + SAMPLE, Z = z + SAMPLE, mid = has(X, z) || has(x, Z);   // (the two corners both triangles share)
+      if (mid || has(x, z) || rectReachesTri(cx, cz, hx, hz, ca, sa, [[x, z], [X, z], [x, Z]])) { out.add(i * 100003 + j); out.add((i + 1) * 100003 + j); out.add(i * 100003 + j + 1); }
+      if (mid || has(X, Z) || rectReachesTri(cx, cz, hx, hz, ca, sa, [[X, Z], [x, Z], [X, z]])) { out.add((i + 1) * 100003 + j + 1); out.add(i * 100003 + j + 1); out.add((i + 1) * 100003 + j); }
+    }
+  }
+  return out;
+}
+/**
+ * A pad's samples, under its walls (`margin` 0) or out to its own margin, kept on the pad: they are asked
+ * for over and over while the map is made, and a pad's place and outline never change. (world.js lets
+ * them go, `ps0` and `ps1`, once the buildings stand.)
+ */
+function samplesOf(f, half, margin) {
+  const k = margin === 0 ? 'ps0' : margin === PAD_OWN ? 'ps1' : null;
+  return k ? f[k] || (f[k] = [...padSamples(f, half, margin)]) : padSamples(f, half, margin);
+}
+/**
+ * Buildings close enough to stand on the same ground sample are put on one level. The ground is drawn as
+ * flat triangles between samples 8 m apart, and a sample has one height: left at their own levels, the
+ * lower of two close neighbours had the ground rise through its floor along the wall facing the other,
+ * and the higher one had it fall away under its own (a shed a few steps from its house, on a slope).
+ * Pads that want the same sample are joined, the closest in level first, and a group takes the mean of
+ * its own levels by floor area (the shed comes to the house), for as long as nobody in it has to move
+ * more than `cap` from where the land put it: a house on a bluff and the one below it by the river keep
+ * their own levels (joined, they stood on a mound and in a pit), and the higher of them stands on a
+ * foundation over the lower ground (padClaims, and `floors` in createTerrain). `must`: pads joined to
+ * every neighbour they share a sample with, however far apart (world.js: a building that would be left
+ * with no level ground at any wall for its door). Each pad that moves keeps the level the land gave it
+ * as `elev0`. Returns how many pads were tied to another.
+ */
+export function levelPads(pads, half, margin = PAD_OWN, cap = PAD_SHARE, must = null) {
+  const who = new Map(), pairs = new Map(), N = pads.length;
+  pads.forEach((f, i) => { for (const k of samplesOf(f, half, margin)) { const l = who.get(k); if (l) l.push(i); else who.set(k, [i]); } });
+  for (const l of who.values()) for (let a = 0; a < l.length; a++) for (let b = a + 1; b < l.length; b++) pairs.set(l[a] * N + l[b], [l[a], l[b]]);
+  const up = pads.map((_, i) => i), top = (i) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+  const g = pads.map((f) => { const area = f.rects ? f.rects.reduce((t, [x0, z0, x1, z1]) => t + (x1 - x0) * (z1 - z0), 0) : f.w * f.d; return { sum: f.elev * area, area, lo: f.elev, hi: f.elev, n: 1 }; });
+  const apart = ([a, b]) => Math.abs(pads[a].elev - pads[b].elev);
+  const order = [...pairs.values()].sort((p, q) => apart(p) - apart(q) || p[0] - q[0] || p[1] - q[1]);
+  const join = (a, b, limit) => {
+    const A = top(a), B = top(b);
+    if (A === B) return;
+    const x = g[A], y = g[B], level = (x.sum + y.sum) / (x.area + y.area), lo = Math.min(x.lo, y.lo), hi = Math.max(x.hi, y.hi);
+    if (hi - level > limit || level - lo > limit) return;
+    up[A] = B;
+    g[B] = { sum: x.sum + y.sum, area: x.area + y.area, lo, hi, n: x.n + y.n };
+  };
+  for (const [a, b] of order) join(a, b, cap);
+  if (must && must.size) for (const [a, b] of order) if (must.has(pads[a]) || must.has(pads[b])) join(a, b, Infinity);
+  let tied = 0;
+  pads.forEach((f, i) => {
+    const G = g[top(i)];
+    if (G.n < 2) return;
+    f.elev0 = f.elev; f.elev = Math.round(G.sum / G.area * 100) / 100;
+    tied++;
+  });
+  return tied;
+}
+/**
+ * Who has each ground sample that building pads want: a Map of sample (padSamples) to level. A sample
+ * under a building's walls is that building's; where the walls of two at different levels both stand
+ * over it, the lower has it, so the ground never stands above a floor (the higher building's floor is
+ * then a floor over lower ground: `floors` in createTerrain). One only within `margin` of walls, and
+ * under nobody's, goes to the lowest of those that want it.
+ */
+export function padClaims(pads, half, margin = PAD_OWN) {
+  const at = new Map(), take = (k, v) => { const c = at.get(k); if (c === undefined || v < c) at.set(k, v); };
+  for (const f of pads) for (const k of samplesOf(f, half, 0)) take(k, f.elev);
+  const under = new Set(at.keys());
+  for (const f of pads) for (const k of samplesOf(f, half, margin)) if (!under.has(k)) take(k, f.elev);
+  return at;
+}
+/** How far below a pad's level the lowest ground under its walls lies, with the samples as `at` gives them (padClaims): 0 for nearly every building. */
+export function padDrop(f, at, half) {
+  let low = f.elev;
+  for (const k of samplesOf(f, half, 0)) { const v = at.get(k); if (v < low) low = v; }
+  return f.elev - low;
+}
+/** Is every ground sample under this piece of a pad's own frame (and out to its edges) at the pad's level, as `at` gives them? Where a door's step can stand. */
+export function padLevelAt(f, at, half, x0, z0, x1, z1) {
+  for (const k of padSamples({ x: f.x, z: f.z, ang: f.ang, rects: [[x0, z0, x1, z1]] }, half, 0)) if (!(Math.abs(at.get(k) - f.elev) <= 0.005)) return false;
+  return true;
+}
+
 /** `elevation` (optional, from parseElevation) replaces the generated hills with the real ground;
  *  `landcover` (optional, from parseLandcover) says where the real woods, fields and town are. */
 export function createTerrain(seed, size, elevation = null, landcover = null) {
@@ -92,6 +207,18 @@ export function createTerrain(seed, size, elevation = null, landcover = null) {
   const geo = geography(size);
   let flats = [];
   const FCELL = 64, flatCells = new Map();   // flats bucketed by the 64 m cells they reach
+  // The samples under a building that stands on its pad are that building's own, dead level with its
+  // floor (padSamples). The nearest-pad rule in flattened() gives a sample to whichever building is
+  // closer to it, which is not always the one whose floor that sample holds up.
+  // (Kept packed, the samples in order and the level of each: as a Map, the 130,000 of them in the county
+  // cost every phone 8 MB.)
+  let ownKeys = new Float64Array(0), ownVals = new Float32Array(0);
+  /** The level of sample `k` (i * 100003 + j) if a building has it, else NaN. */
+  const ownedAt = (k) => {
+    let lo = 0, hi = ownKeys.length - 1;
+    while (lo <= hi) { const m = (lo + hi) >> 1, v = ownKeys[m]; if (v === k) return ownVals[m]; if (v < k) lo = m + 1; else hi = m - 1; }
+    return NaN;
+  };
   // Nearest river segment, exactly, without measuring the whole river every time. For a 250 m
   // cell, the only segments that can be nearest to a point inside it are those within (the nearest
   // to its centre + one cell diagonal) of its centre. Lists are built the first time a cell is
@@ -327,7 +454,7 @@ export function createTerrain(seed, size, elevation = null, landcover = null) {
     for (const [x0, z0, x1, z1] of f.rects || [[-f.w / 2, -f.d / 2, f.w / 2, f.d / 2]]) best = Math.min(best, Math.max(x0 - lx, 0, lx - x1, z0 - lz, 0, lz - z1));
     return best;
   }
-  function flattened(x, z, noBridge = false) {
+  function flattened(x, z, noBridge = false, was = false) {
     let h = raw(x, z, noBridge);
     const near = flatCells.get(Math.floor(x / FCELL) * 100003 + Math.floor(z / FCELL));
     if (!near) return h;
@@ -350,7 +477,8 @@ export function createTerrain(seed, size, elevation = null, landcover = null) {
     }
     // A building's pad is dead level under it and a little way out (PAD_LEVEL: far enough that the
     // sampled ground inside is exactly flat), then grades back into the lie of the land.
-    if (pad) h += (pad.elev - h) * (1 - smooth((padD - PAD_LEVEL) / (pad.margin - PAD_LEVEL)));
+    // (`was`: at the level the land gave it, before it was put on one level with its neighbours: heightWas)
+    if (pad) h += ((was ? pad.elev0 ?? pad.elev : pad.elev) - h) * (1 - smooth((padD - PAD_LEVEL) / (pad.margin - PAD_LEVEL)));
     return h;
   }
 
@@ -363,14 +491,50 @@ export function createTerrain(seed, size, elevation = null, landcover = null) {
     let tile = tiles.get(key);
     if (!tile) {
       tile = new Float32Array(TILE * TILE);
-      for (let a = 0; a < TILE; a++) for (let b = 0; b < TILE; b++) {
-        tile[a * TILE + b] = flattened((ti * TILE + a) * SAMPLE - half, (tj * TILE + b) * SAMPLE - half);
+      // (A row of the tile is a run of sample keys one after the next: found once, then walked.)
+      for (let a = 0; a < TILE; a++) {
+        const k0 = (ti * TILE + a) * 100003 + tj * TILE;
+        let p = 0, hi = ownKeys.length;
+        while (p < hi) { const m = (p + hi) >> 1; if (ownKeys[m] < k0) p = m + 1; else hi = m; }
+        for (let b = 0; b < TILE; b++) {
+          tile[a * TILE + b] = ownKeys[p] === k0 + b ? ownVals[p++] : flattened((ti * TILE + a) * SAMPLE - half, (tj * TILE + b) * SAMPLE - half);
+        }
       }
       tiles.set(key, tile);
     }
     return tile[(i - ti * TILE) * TILE + (j - tj * TILE)];
   }
+  // A building whose walls stand over a sample a lower neighbour has (padClaims) has its floor above the
+  // drawn ground on that side: there the floor is its own level, the way a house on a slope stands on
+  // its foundation. `floors`: those pads, by the 8 m cell they reach. (A few dozen in the whole county.)
+  const floors = new Map();
+  const FLW = Math.ceil(size / FCELL) + 2, floorNear = new Uint8Array(FLW * FLW);   // (which 64 m cells have one: asked first, as every step and every shot asks the ground's height)
+  const onFloor = (f, x, z) => {
+    const dx = x - f.x, dz = z - f.z, lx = dx * f.fc + dz * f.fs, lz = dz * f.fc - dx * f.fs;
+    for (const [x0, z0, x1, z1] of f.rects || [[-f.w / 2, -f.d / 2, f.w / 2, f.d / 2]]) if (lx >= x0 && lx <= x1 && lz >= z0 && lz <= z1) return true;
+    return false;
+  };
+  /** Where you stand: the drawn ground, or the floor of a building that stands over lower ground. */
   function height(x, z) {
+    if (floorNear[Math.floor((x + half) / FCELL) * FLW + Math.floor((z + half) / FCELL)]) {
+      const fl = floors.get(Math.floor((x + half) / SAMPLE) * 100003 + Math.floor((z + half) / SAMPLE));
+      if (fl) for (const f of fl) if (onFloor(f, x, z)) return f.elev;
+    }
+    return mesh(x, z);
+  }
+  // The same two triangles (mesh, below) from samples worked out on the spot, `at(i, j)`: as they are now,
+  // and as they were before buildings were given the samples under them (heightWas). (A sample is kept
+  // as a 32-bit float: these are rounded the same way, so they give what the kept ones give.)
+  const sampleNow = (i, j) => { const own = ownedAt(i * 100003 + j); return own === own ? own : Math.fround(flattened(i * SAMPLE - half, j * SAMPLE - half)); };
+  const sampleWas = (i, j) => Math.fround(flattened(i * SAMPLE - half, j * SAMPLE - half, false, true));
+  function meshFrom(x, z, at) {
+    const fx = (Math.max(-half, Math.min(half, x)) + half) / SAMPLE, fz = (Math.max(-half, Math.min(half, z)) + half) / SAMPLE;
+    const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fz)), u = fx - i, v = fz - j;
+    const a = at(i, j), b = at(i + 1, j), c = at(i, j + 1), d = at(i + 1, j + 1);
+    return u + v <= 1 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1 - u) + (b - d) * (1 - v);
+  }
+  /** The ground as it's drawn. */
+  function mesh(x, z) {
     const fx = (Math.max(-half, Math.min(half, x)) + half) / SAMPLE, fz = (Math.max(-half, Math.min(half, z)) + half) / SAMPLE;
     const i = Math.min(n - 2, Math.floor(fx)), j = Math.min(n - 2, Math.floor(fz));
     const u = fx - i, v = fz - j;
@@ -429,8 +593,16 @@ export function createTerrain(seed, size, elevation = null, landcover = null) {
   return {
     seed, size, half, geo, bridges, cover, hasCover: !!lc, coverStep: lc ? lc.step : 0,
     biome, raw, height, exact: flattened, channel, bridgeAt, deckAt, standY,
-    /** The ground as it's drawn (decks are drawn on their own). */
-    drawn(x, z) { return height(x, z); },
+    /** The ground as it's drawn (decks are drawn on their own; a floor over lower ground is its building's: `floors`). */
+    drawn: mesh,
+    /** The ground as it lay before close neighbours were put on one level and each building was given
+     *  the samples under it. What players had standing on the old ground is moved with it, once
+     *  (server/index.js); nothing else asks. */
+    heightWas(x, z) { return meshFrom(x, z, sampleWas); },
+    /** The ground as it's drawn at (x, z), worked out on the spot and not kept (`drawn` works out, and
+     *  keeps, the whole 256 m tile of samples round the place it's asked about: a second or two of a
+     *  phone's time when the map, as it's made, asks about the ground beside every building in the county). */
+    drawnOnce(x, z) { return meshFrom(x, z, sampleNow); },
     /** Bridge decks: [{ pts: [[x, z, y]...] }] (world.js). */
     setDecks(list) {
       decks = list;
@@ -453,6 +625,28 @@ export function createTerrain(seed, size, elevation = null, landcover = null) {
             if (!flatCells.has(k)) flatCells.set(k, []);
             flatCells.get(k).push(f);
           }
+        }
+      }
+      // Each building has the ground samples under it and a step out from its walls (padClaims).
+      const built = list.filter((f) => f.pad && f.built);
+      const owned = padClaims(built, half);
+      ownKeys = Float64Array.from(owned.keys()).sort(); ownVals = Float32Array.from(ownKeys, (k) => owned.get(k));
+      floors.clear(); floorNear.fill(0);
+      for (const f of built) {
+        if (padDrop(f, owned, half) <= 0.02) continue;
+        f.fc = Math.cos(padTurn(f)); f.fs = Math.sin(padTurn(f));   // (as it's built; `ca`, `sa` are padDist's, by its angle in the data)
+        // (every cell its outline reaches: the pieces of a real outline can stand out past the pad's own box)
+        const cells = new Set();
+        for (const [x0, z0, x1, z1] of f.rects || [[-f.w / 2, -f.d / 2, f.w / 2, f.d / 2]]) {
+          const xs = [], zs = [];
+          for (const [lx, lz] of [[x0, z0], [x1, z0], [x0, z1], [x1, z1]]) { xs.push(f.x + lx * f.fc - lz * f.fs); zs.push(f.z + lx * f.fs + lz * f.fc); }
+          for (let i = Math.floor((Math.min(...xs) + half) / SAMPLE); i <= Math.floor((Math.max(...xs) + half) / SAMPLE); i++) for (let j = Math.floor((Math.min(...zs) + half) / SAMPLE); j <= Math.floor((Math.max(...zs) + half) / SAMPLE); j++) cells.add(i * 100003 + j);
+        }
+        for (const k of cells) {
+          if (!floors.has(k)) floors.set(k, []);
+          floors.get(k).push(f);
+          const ci = Math.floor(Math.floor(k / 100003) * SAMPLE / FCELL), cj = Math.floor((k % 100003) * SAMPLE / FCELL);
+          if (ci >= 0 && ci < FLW && cj >= 0 && cj < FLW) floorNear[ci * FLW + cj] = 1;
         }
       }
       tiles.clear();

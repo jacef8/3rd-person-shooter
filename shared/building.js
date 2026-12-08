@@ -26,6 +26,34 @@ const FLOOR_T = 0.25;
 const STAIR_W = 1.4;
 const STAIR_LAND = 0.6;   // the level bit at the foot of the stairs
 
+/**
+ * The ground has been re-levelled (shared/terrain.js levelPads): what stands on it goes up or down
+ * with it. Pieces that stand together (one owner's, within a grid square or so of each other) move as
+ * one, by the middle of what the ground under them moved, so walls stay in line with the floors and
+ * stairs they were snapped to. `heightNow` and `heightWas`: the ground at (x, z), after and before.
+ * Returns how many pieces moved.
+ */
+export function moveWithGround(structures, heightNow, heightWas) {
+  const list = structures.filter((s) => s && !s.annex && Number.isFinite(s.x) && Number.isFinite(s.z) && Number.isFinite(s.y0));
+  const up = list.map((_, i) => i), top = (i) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+  const cells = new Map(), cell = (v) => Math.floor(v / 8), reach = KIT_CELL * 1.5 + 0.5;
+  list.forEach((s, i) => { const k = cell(s.x) * 100003 + cell(s.z); if (!cells.has(k)) cells.set(k, []); cells.get(k).push(i); });
+  list.forEach((s, i) => {
+    for (let a = cell(s.x) - 1; a <= cell(s.x) + 1; a++) for (let b = cell(s.z) - 1; b <= cell(s.z) + 1; b++) for (const j of cells.get(a * 100003 + b) || []) {
+      if (j > i && list[j].owner === s.owner && Math.hypot(list[j].x - s.x, list[j].z - s.z) <= reach) up[top(i)] = top(j);
+    }
+  });
+  const groups = new Map();
+  list.forEach((s, i) => { const g = top(i); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(s); });
+  let moved = 0;
+  for (const g of groups.values()) {
+    const ds = g.map((s) => heightNow(s.x, s.z) - heightWas(s.x, s.z)).sort((a, b) => a - b), d = +ds[ds.length >> 1].toFixed(2);
+    if (!Number.isFinite(d) || Math.abs(d) < 0.01) continue;
+    for (const s of g) { s.y0 = +(s.y0 + d).toFixed(2); if (Number.isFinite(s.base)) s.base = +(s.base + d).toFixed(2); moved++; }
+  }
+  return moved;
+}
+
 /** The box a placed structure occupies: turned to `st.ang` when it has one (a claimed building's
  *  doors follow the building's real walls), otherwise square to the map with `rot` 0 or 1 (stairs:
  *  0-3, the way they climb). A foundation or stairs carry their own height `h`. */

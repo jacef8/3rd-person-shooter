@@ -12,7 +12,7 @@ import WebSocket from 'ws';
 import { generateMap, insideBuilding, boxOverlapsBox } from '../shared/world.js';
 import { parseElevation, parseLandcover } from '../shared/terrain.js';
 import { withCounty } from '../shared/county.js';
-import { pieceBox } from '../shared/building.js';
+import { pieceBox, PIECES } from '../shared/building.js';
 import { makeWeapon, xpForLevel } from '../shared/items.js';
 
 const REAL = new URL('../data/real/', import.meta.url);
@@ -54,7 +54,7 @@ test('a stash locker that furniture now stands in (the map changed under it) is 
   const person = (name, q) => ({ name, x: q.doors[0].x + q.doors[0].out[0] * 3, z: q.doors[0].z + q.doors[0].out[1] * 3, yaw: 0, hp: 100, armor: 0, inv: { primary: null, primary2: null, secondary: makeWeapon('sidearm'), armor: null, pack: [] },
     ammo: 90, mags: {}, active: 'secondary', dead: false, kills: 0, xp: xpForLevel(6), parts: 0, tech: 0, intel: 0, salvage: 0, wood: 0, stone: 0, comms: 0, cash: 0, food: 90, field: [], discovered: [], contracts: [] });
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dzlock-')), 'w.json');
-  fs.writeFileSync(file, JSON.stringify({ seed: 1337, version: 13, size: 30000, houses: {}, bags: [], characters: { [A]: person('Quin', b1), [B]: person('Rex', b2) },
+  fs.writeFileSync(file, JSON.stringify({ seed: 1337, version: 13, size: 30000, ground: 1, houses: {}, bags: [], characters: { [A]: person('Quin', b1), [B]: person('Rex', b2) },
     structures: [locker('slockaa01', A, 'Quin', b1, at1.x, at1.z, [makeWeapon('dmr'), makeWeapon('sidearm')]), locker('slockbb02', B, 'Rex', b2, s2.x, s2.z, [makeWeapon('carbine')])] }));
   const port = 35100 + Math.floor(Math.random() * 400);
   const proc = spawn(process.execPath, ['server/index.js'], { env: { ...process.env, PORT: port, DATA_FILE: file, BOTS: '0', ALLOW_DEV: '1', REAL_DATA: '1', DEV_KIT: '0', RIDES: '0', SITES: '0', ANNEX: '0', HOTZONE_FIRST_MS: '99999999', EVENT_FIRST_MS: '99999999', SUPPLY_EVERY_MS: '99999999', SAVE_EVERY_MS: '300' }, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -79,4 +79,62 @@ test('a stash locker that furniture now stands in (the map changed under it) is 
   const seen = await until(() => c.snap?.structs.find((q) => q.id === 'slockaa01'));
   assert.ok(Math.abs(seen.x - one.x) < 0.01 && Math.abs(seen.z - one.z) < 0.01, 'shown where it stands now');
   ws.close();
+});
+
+test('a stash house whose doorways the map has moved: its doors go to the doorways when the world starts, and a locker left standing in one is moved clear', async (t) => {
+  // A house with two doorways and clear floor for a locker, and another with clear floor.
+  const homes = map.buildings.filter((q) => q.real && q.rects && q.type === 'home' && q.doors?.length && q.floor !== undefined && !q.name);
+  const clearIn = (q) => { for (let x = q.minX + 1; x < q.maxX - 1; x += 0.5) for (let z = q.minZ + 1; z < q.maxZ - 1; z += 0.5) if (clearAt(q, x, z, false)) return { x, z }; return null; };
+  let b1 = null, s1 = null, b2 = null;
+  for (const q of homes) {
+    if (!b1 && q.doors.length === 2 && Math.hypot(q.doors[0].x - q.doors[1].x, q.doors[0].z - q.doors[1].z) > 4) { const s = clearIn(q); if (s) { b1 = q; s1 = s; continue; } }
+    if (b1 && !b2 && clearIn(q)) b2 = q;
+    if (b1 && b2) break;
+  }
+  assert.ok(b1 && b2, 'a house with two doorways, and another');
+  const A = hex('c9'), B = hex('da');
+  const piece = (id, type, owner, ownerName, x, z, extra) => ({ id, type, x, z, rot: 0, y0: map.terrain.height(x, z) - 0.05, stage: 0, hp: PIECES[type].stages[0].hp, owner, ownerName, open: false, ...extra });
+  const locker = (id, owner, ownerName, q, x, z) => piece(id, 'locker', owner, ownerName, x, z, { building: map.buildings.indexOf(q), crew: null, hxp: 0, items: [makeWeapon('carbine')], parts: 3, tech: 0, intel: 0, salvage: 0, wood: 0, stone: 0,
+    upg: { door: 0, storage: 0, alarm: 0, generator: 0, infirmary: 0, workbench: 0 }, spawn: { x, z } });
+  // How a door hangs in a doorway (server/index.js doorwayTurn).
+  const hung = (d) => { const sn = Math.sin(d.ang ?? 0), cs = Math.cos(d.ang ?? 0); return d.ang === undefined || Math.abs(sn) < 0.01 || Math.abs(cs) < 0.01 ? { rot: d.ang === undefined ? (d.out[0] === 0 ? 0 : 1) : Math.abs(sn) < 0.01 ? 0 : 1 } : { rot: 0, ang: d.ang }; };
+  const [d0, d1] = b1.doors;
+  // The first house: one door in its doorway, the other 2.5 m along the wall from the second doorway (where that doorway "used to be").
+  const off = { x: d1.x - d1.out[1] * 2.5, z: d1.z + d1.out[0] * 2.5 };
+  // The second: its locker a step inside its first doorway.
+  const e0 = b2.doors[0], in2 = { x: e0.x - e0.out[0] * 1.0, z: e0.z - e0.out[1] * 1.0 };
+  assert.ok(insideBuilding(b2, in2.x, in2.z, 0), 'the second locker stands inside, in the way of the door');
+  const person = (name, q) => ({ name, x: q.doors[0].x + q.doors[0].out[0] * 3, z: q.doors[0].z + q.doors[0].out[1] * 3, yaw: 0, hp: 100, armor: 0, inv: { primary: null, primary2: null, secondary: makeWeapon('sidearm'), armor: null, pack: [] },
+    ammo: 90, mags: {}, active: 'secondary', dead: false, kills: 0, xp: xpForLevel(6), parts: 0, tech: 0, intel: 0, salvage: 0, wood: 0, stone: 0, comms: 0, cash: 0, food: 90, field: [], discovered: [], contracts: [] });
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dzdoor-')), 'w.json');
+  fs.writeFileSync(file, JSON.stringify({ seed: 1337, version: 13, size: 30000, ground: 1, houses: {}, bags: [], characters: { [A]: person('Sal', b1), [B]: person('Tess', b2) }, structures: [
+    locker('slockcc03', A, 'Sal', b1, s1.x, s1.z), piece('sdoorcc01', 'door', A, 'Sal', d0.x, d0.z, { claimOf: 'slockcc03', ...hung(d0), stage: 1, open: true }), piece('sdoorcc02', 'door', A, 'Sal', off.x, off.z, { claimOf: 'slockcc03', rot: 1, stage: 1 }),
+    locker('slockdd04', B, 'Tess', b2, in2.x, in2.z), ...b2.doors.map((d, i) => piece(`sdoordd0${i}`, 'door', B, 'Tess', d.x, d.z, { claimOf: 'slockdd04', ...hung(d) })),
+  ] }));
+  const port = 35600 + Math.floor(Math.random() * 300);
+  const proc = spawn(process.execPath, ['server/index.js'], { env: { ...process.env, PORT: port, DATA_FILE: file, BOTS: '0', ALLOW_DEV: '1', REAL_DATA: '1', DEV_KIT: '0', RIDES: '0', SITES: '0', ANNEX: '0', HOTZONE_FIRST_MS: '99999999', EVENT_FIRST_MS: '99999999', SUPPLY_EVERY_MS: '99999999', SAVE_EVERY_MS: '300' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => proc.kill('SIGKILL'));
+  let log = '';
+  await new Promise((r) => proc.stdout.on('data', (d) => { log += d; if (String(d).includes('Deadzone server')) r(); }));
+  assert.match(log, /Stash house doors: 1 moved to its doorway/, 'the world says so as it starts');
+  assert.match(log, /Stash lockers: 1 moved onto clear floor/, 'and that a locker was moved');
+  const saved = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')).structures; } catch { return null; } };
+  const two = await until(() => saved()?.find((q) => q.id === 'sdoorcc02' && Math.hypot(q.x - off.x, q.z - off.z) > 0.3));
+  assert.ok(Math.abs(two.x - d1.x) < 1e-6 && Math.abs(two.z - d1.z) < 1e-6, 'the door left in the wall now hangs in the doorway that had none');
+  assert.deepEqual({ rot: two.rot, ...(two.ang === undefined ? {} : { ang: two.ang }) }, hung(d1), 'turned to the wall that doorway is in');
+  assert.ok(Math.abs(two.y0 - (map.terrain.height(d1.x, d1.z) - 0.05)) < 0.011 && two.stage === 1 && two.claimOf === 'slockcc03' && two.owner === A, 'on the ground there, and otherwise as it was: its upgrade, its claim, its owner');
+  const one = saved().find((q) => q.id === 'sdoorcc01');
+  assert.ok(one.x === d0.x && one.z === d0.z && one.open === true, 'a door in its doorway stays as it was');
+  const lk = saved().find((q) => q.id === 'slockdd04');
+  assert.ok(Math.hypot(lk.x - in2.x, lk.z - in2.z) > 0.3 && clearAt(b2, lk.x, lk.z, true), 'the locker that stood in a doorway is on clear floor, off the doorways');
+  assert.ok(lk.items.length === 1 && lk.parts === 3 && lk.owner === B, 'with all that was in it');
+  for (const [i, d] of b2.doors.entries()) { const q = saved().find((v) => v.id === `sdoordd0${i}`); assert.ok(q.x === d.x && q.z === d.z, 'its doors, in their doorways, stay'); }
+  // A second start finds nothing to do.
+  proc.kill('SIGKILL');
+  await sleep(300);
+  const again = spawn(process.execPath, ['server/index.js'], { env: { ...process.env, PORT: port + 1, DATA_FILE: file, BOTS: '0', ALLOW_DEV: '1', REAL_DATA: '1', DEV_KIT: '0', RIDES: '0', SITES: '0', ANNEX: '0', HOTZONE_FIRST_MS: '99999999', EVENT_FIRST_MS: '99999999', SUPPLY_EVERY_MS: '99999999', SAVE_EVERY_MS: '300' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => again.kill('SIGKILL'));
+  let log2 = '';
+  await new Promise((r) => again.stdout.on('data', (d) => { log2 += d; if (String(d).includes('Deadzone server')) r(); }));
+  assert.ok(!/Stash house doors:|Stash lockers:/.test(log2), 'nothing is moved a second time');
 });

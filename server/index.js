@@ -35,7 +35,7 @@ import {
   levelFromXp, xpForLevel, MAX_LEVEL, unlocksAt, XP, ARCHETYPES, MODELS, modelOf, gunLabel, PARTS, PAINTS, ARMORS, SLOTS, GADGETS, FIELD_PERKS,
   UPGRADES, CONTRACT_TYPES, SUPPLY_DROP_CONTENTS, TERMINAL_REWARD, TERMINAL_COOLDOWN_MS,
 } from '../shared/items.js';
-import { PIECES, BUILD, TOOLS, CRAFTS, pieceBox, structureBox, structureBoxes, doorLeaf, investedCost, planPiece } from '../shared/building.js';
+import { PIECES, BUILD, TOOLS, CRAFTS, pieceBox, structureBox, structureBoxes, doorLeaf, investedCost, planPiece, moveWithGround } from '../shared/building.js';
 import { CLAIM, HOME_XP, homeLevel, homePerks, RAIDS, windowOpen, windowText } from '../shared/claims.js';
 import { EXTRACT } from '../shared/extraction.js';
 import { distText, feet } from '../shared/units.js';
@@ -163,6 +163,16 @@ Object.assign(db, { seed: SEED, version: DB_VERSION, size: WORLD_SIZE });
   walk(db);
 }
 moveWithEdits();
+// The ground under and round buildings has been re-levelled since this world was saved (close neighbours
+// on one level, each building on ground of its own: shared/terrain.js levelPads, padSamples). A stash
+// locker and what players have built go up or down with the ground they stand on, once. (The save is
+// written whole, so the moved heights and this mark are kept together or not at all.)
+const GROUND_REV = 1;
+if ((db.ground || 0) < GROUND_REV) {
+  const n = terrain.heightWas ? moveWithGround(db.structures || [], terrain.height, terrain.heightWas) : 0;
+  if (n) console.log(`Ground re-levelled round buildings: ${n} stash lockers and built pieces moved with it`);
+  db.ground = GROUND_REV;
+}
 /**
  * A building moved or turned in the map editor takes what's inside it along: a claimed building's stash
  * locker and everything players built in and around it (within a metre of its walls) keeps its place in
@@ -834,17 +844,50 @@ function lockerFits(b, x, z, but = null, exact = false) {
   return !solidsNear(x, z, 2).some((o) => o.structId !== but && (o.y0 ?? 0) < terrain.height(x, z) + 2
     && (exact ? !o.gone && boxOverlapsBox(lb, o, -0.1) : lb.maxX > o.minX && lb.minX < o.maxX && lb.maxZ > o.minZ && lb.minZ < o.maxZ));
 }
+/** How a door hangs in a doorway of the map: square to the map (`rot` 0 or 1), or turned to the real wall it sits in (`ang`). */
+function doorwayTurn(d) {
+  const sn = Math.sin(d.ang ?? 0), cs = Math.cos(d.ang ?? 0);
+  if (d.ang === undefined || Math.abs(sn) < 0.01 || Math.abs(cs) < 0.01) return { rot: d.ang === undefined ? (d.out[0] === 0 ? 0 : 1) : Math.abs(sn) < 0.01 ? 0 : 1 };
+  return { rot: 0, ang: d.ang };
+}
+// Its doors hang in its doorways. Where a building's doorways are comes from the map, and a later version
+// of the game can put one somewhere else along its walls (a house that stands over lower ground on one
+// side has its doors where the ground outside is level: shared/world.js realShell). A door that came
+// with the claim and is left in a wall goes to the nearest doorway of its building that has none.
+{
+  const doorsOf = new Map();
+  for (const st of db.structures) if (st.type === 'door' && st.claimOf) { if (!doorsOf.has(st.claimOf)) doorsOf.set(st.claimOf, []); doorsOf.get(st.claimOf).push(st); }
+  let moved = 0;
+  for (const lk of db.structures) {
+    const b = lk.type === 'locker' && lk.building != null ? map.buildings[lk.building] : null, mine = doorsOf.get(lk.id);
+    if (!b?.doors?.length || !mine) continue;
+    const at = (st, d) => Math.hypot(st.x - d.x, st.z - d.z);
+    const free = b.doors.filter((d) => !mine.some((st) => at(st, d) < 0.6));
+    for (const st of mine.filter((q) => !b.doors.some((d) => at(q, d) < 0.6))) {
+      if (!free.length) break;
+      const d = free.sort((p, q) => at(st, p) - at(st, q)).shift(), { rot, ang } = doorwayTurn(d);
+      indexStruct(st, false);
+      st.x = d.x; st.z = d.z; st.rot = rot; st.y0 = terrain.height(d.x, d.z) - 0.05;
+      if (ang === undefined) delete st.ang; else st.ang = ang;
+      indexStruct(st, true);
+      moved++;
+    }
+  }
+  if (moved) console.log(`Stash house doors: ${moved} moved to ${moved > 1 ? 'their doorways' : 'its doorway'} (the doorways of ${moved > 1 ? 'their buildings' : 'its building'} had changed)`);
+}
 // And it stands on clear floor. What a building is furnished with comes from the map, and a later version
 // of the game can set a room out differently (a hearth kept clear moves the sofa): a locker that a wall or
-// a piece of furniture now stands in is moved to the nearest clear floor in the same building, with all
-// that is in it. (By their real shapes: one that only stands close to something stays where it was put.)
+// a piece of furniture now stands in, or that is left standing in a doorway, is moved to the nearest clear
+// floor in the same building, with all that is in it. (By their real shapes: one that only stands close to
+// something stays where it was put.)
 {
   let moved = 0;
   for (const st of db.structures) {
     const b = st.type === 'locker' && st.building != null ? map.buildings[st.building] : null;
     if (!b || !insideBuilding(b, st.x, st.z, 0)) continue;
     const here = pieceBox('locker', st.x, st.z, st.rot, st.y0), base = st.y0 ?? 0;
-    if (!grid.near(st.x, st.z, 2).some((o) => !o.gone && (o.y0 ?? 0) < base + 1.9 && (o.y0 ?? 0) + o.h > base + 0.3 && boxOverlapsBox(here, o, 0.05))) continue;
+    if (!b.doors.some((d) => Math.hypot(d.x - st.x, d.z - st.z) < 1.6)
+      && !grid.near(st.x, st.z, 2).some((o) => !o.gone && (o.y0 ?? 0) < base + 1.9 && (o.y0 ?? 0) + o.h > base + 0.3 && boxOverlapsBox(here, o, 0.05))) continue;
     let spot = null;
     for (const exact of [false, true]) for (let r = 0.4; r <= 12 && !spot; r += 0.4) for (let a = 0; a < 16 && !spot; a++) {
       const x = st.x + Math.cos(a / 16 * Math.PI * 2) * r, z = st.z + Math.sin(a / 16 * Math.PI * 2) * r;
@@ -889,11 +932,7 @@ function finishClaimBuilding(p, idx) {
   const locker = mk('locker', spot.x, spot.z, 0, { building: idx, crew, hxp: 0, items: [], ...Object.fromEntries(RESOURCES.map((r) => [r, 0])), upg: { door: 0, storage: 0, alarm: 0, generator: 0, infirmary: 0, workbench: 0 } });
   locker.hp = flagMax(locker);
   // Each doorway gets a door, turned to match the real wall it sits in.
-  for (const d of b.doors) {
-    const sn = Math.sin(d.ang ?? 0), cs = Math.cos(d.ang ?? 0);
-    if (d.ang === undefined || Math.abs(sn) < 0.01 || Math.abs(cs) < 0.01) mk('door', d.x, d.z, d.ang === undefined ? (d.out[0] === 0 ? 0 : 1) : Math.abs(sn) < 0.01 ? 0 : 1, { claimOf: locker.id });
-    else mk('door', d.x, d.z, 0, { claimOf: locker.id, ang: d.ang });
-  }
+  for (const d of b.doors) { const { rot, ang } = doorwayTurn(d); mk('door', d.x, d.z, rot, { claimOf: locker.id, ...(ang === undefined ? {} : { ang }) }); }
   placeAt(p, p.x, p.z, standing(p));   // step out of the locker if it went in where you stood
   locker.spawn = { x: p.x, z: p.z };
   feed(`${p.name} claimed a ${lowerFirst(buildingLabel(idx))}`);
