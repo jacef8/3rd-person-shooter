@@ -14,8 +14,8 @@ const WEATHERS = {
   //        share  clouds dens  sun   sky   rain fog     label        (share: among the spells)
   clear:  [0.00, 0.22, 0.30, 1.00, 1.00, 0, 0.0, '☀ Clear'],
   cloudy: [0.50, 0.72, 0.60, 0.50, 0.75, 0, 0.0, '☁ Cloudy'],
-  rain:   [0.35, 0.99, 0.80, 0.32, 0.58, 1, 0, '🌧 Rain'],     // (solid overcast: at 0.92 a hole of bright blue sky opened over the rain)
-  storm:  [0.15, 1.00, 0.95, 0.22, 0.45, 2, 0, '⛈ Thunderstorm'],
+  rain:   [0.35, 0.99, 0.80, 0.20, 0.58, 1, 0, '🌧 Rain'],     // (solid overcast: at 0.92 a hole of bright blue sky opened over the rain; sun 0.32 still threw sharp shadows)
+  storm:  [0.15, 1.00, 0.95, 0.14, 0.45, 2, 0, '⛈ Thunderstorm'],
 };
 const NAMES = Object.keys(WEATHERS);
 /**
@@ -140,10 +140,12 @@ export function createEnvironment(o) {
       // Sky: the scattering model follows the sun; clouds by the weather; a horizon colour to match.
       if (u) {
         u.sunPosition.value.copy(dir);
-        u.cloudCoverage.value = clouds; u.cloudDensity.value = dens;
+        // (The shader thins its cover by up to 0.11 in patches, so a full overcast needs more than 1:
+        // rain sends it to 1.3, where no patch opens a hole of blue over the rain.)
+        u.cloudCoverage.value = clouds + rainK * 0.3; u.cloudDensity.value = dens + rainK * 0.6;
         u.turbidity.value = 3.2 + (1 - skyK) * 8; u.rayleigh.value = 1.35 * (0.4 + 0.6 * skyK);
         if (u.time) u.time.value = pnow / 1000;
-        u.uSkyLook?.value.set(LOOK.skyGain, LOOK.skyKnee, LOOK.skySat);
+        u.uSkyLook?.value.set(LOOK.skyGain, LOOK.skyKnee, LOOK.skySat * (1 - rainK * 0.85));   // (rain greys the sky: any thin place in the cloud shows grey, not blue)
       }
       horizon.copy(HORIZON_NIGHT).lerp(HORIZON_DUSK, dusk * skyK).lerp(HORIZON_DAY, day * (1 - dusk)).lerp(tmp.copy(HORIZON_GREY).multiplyScalar(0.3 + 0.7 * day), (1 - skyK) * 0.7);
       renderer.setClearColor(horizon);
@@ -156,7 +158,7 @@ export function createEnvironment(o) {
       const ws = sky.userData.water;
       if (ws) { ws.horizon.value.copy(hazeCol); ws.zenith.value.copy(hazeCol).multiply(tmp.setRGB(0.42, 0.6, 0.95)); }
       if (farFog) { farFog.color.copy(hazeCol); farFog.density = hz; }
-      starMat.opacity = Math.max(0, (1 - day) - clouds * 0.9) * (fog > 0.008 ? 0 : 1);
+      starMat.opacity = Math.max(0, (1 - day) - clouds * 0.9) * (1 - smooth(-0.16, -0.04, el)) * (fog > 0.008 ? 0 : 1);   // (only once the sun is well down: not while the sunset still glows)
       stars.position.set(camera.position.x, 0, camera.position.z);
       moon.position.set(camera.position.x + moonDir.x * 45000, moonDir.y * 45000, camera.position.z + moonDir.z * 45000); moon.lookAt(camera.position);
       moon.material.opacity = Math.max(0, (1 - day) * (1 - clouds * 0.8)) * (fog > 0.008 ? 0 : 1);
