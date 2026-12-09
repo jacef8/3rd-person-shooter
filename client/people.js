@@ -105,6 +105,14 @@ function setupRig(holder, model) {
   const act = (name) => { const c = CLIPS[name]; if (!c) return; const a = mixer.clipAction(c); a.play(); a.timeScale = 0; a.setEffectiveWeight(0); acts[name] = a; };
   for (const g of GAITS) for (const d of DIRS) act(`${g}_${d}`);
   for (const n of [...IDLES, 'sprint']) act(n);
+  // The aiming pose from the waist up only: laid over a run when you shoot on the move, so the legs
+  // keep running while the chest squares up and the gun comes to the shoulder.
+  let upper = null;
+  if (CLIPS.aim) {
+    const tracks = CLIPS.aim.tracks.filter((t) => /Spine|Neck|Head|Shoulder|Arm|Hand/.test(t.name.split('.')[0]));
+    upper = mixer.clipAction(new THREE.AnimationClip('aimUpper', CLIPS.aim.duration, tracks));
+    upper.play(); upper.timeScale = 0; upper.setEffectiveWeight(0);
+  }
   // Size: 1.78 m standing, the soles at y = 0.
   acts.aim.setEffectiveWeight(1);
   mixer.update(0);
@@ -125,7 +133,8 @@ function setupRig(holder, model) {
   const hands = arms.map((a) => rootQ.clone().multiply(a.wrist.getWorldQuaternion(new THREE.Quaternion())));
   acts.aim.setEffectiveWeight(0);
   for (const m of model.children) m.traverse((o) => { if (o.isSkinnedMesh) { o.computeBoundingSphere(); o.boundingSphere.radius *= 1.8; } });
-  return { model, mixer, B, acts, legs, arms, rest, hands, t: Math.random() * 10, phase: 0, ck: 0, sk: 0, ak: 0, w: {}, skip: 0, cur: 'aim' };
+  const wristRest = arms.map((a) => rest.find(([bone]) => bone === a.wrist)?.[2] || a.wrist.quaternion.clone());
+  return { model, mixer, B, acts, upper, legs, arms, rest, hands, wristRest, t: Math.random() * 10, phase: 0, ck: 0, sk: 0, ak: 0, uk: 0, w: {}, skip: 0, cur: 'aim' };
 }
 
 /** Hang `obj` from a bone so it keeps the place it has now in the holder (anchors for slung guns). */
@@ -224,6 +233,12 @@ export function animatePerson(holder, rig, st, dt) {
     const dur = a.getClip().duration;
     a.time = n.includes('_') || n === 'sprint' ? rig.phase * dur : rig.t % dur;
   }
+  // (Shooting on the move: the aiming pose over the top of the run, almost wholly; see setupRig.)
+  if (rig.upper) {
+    rig.uk += ((moving && st.aiming && st.armed && !crouch ? 1 : 0) - rig.uk) * Math.min(1, dt * 14);
+    rig.upper.setEffectiveWeight(rig.uk < 0.01 ? 0 : rig.uk * 19);
+    rig.upper.time = rig.t % rig.upper.getClip().duration;
+  }
   for (const [bone, p, q] of rig.rest) { bone.position.copy(p); bone.quaternion.copy(q); }
   rig.mixer.update(0);
   holder.updateMatrixWorld(true);
@@ -265,7 +280,7 @@ export function chestAt(holder, rig, out) {
 
 /** Both hands onto the held gun: right on the grip, left on the handguard (or on `leftTo`, say the
  *  magazine during a reload). The clips already close the fingers round a rifle. */
-export function handsOnGun(holder, rig, gun, leftTo = null) {
+export function handsOnGun(holder, rig, gun, leftTo = null, oneHand = false) {
   if (!gun || rig.ak < 0.5 || !gun.userData.grip) return;
   gun.updateWorldMatrix(true, false);
   const right = V().set(-1, 0, 0).transformDirection(holder.matrixWorld), fwd = V().set(0, 0, 1).transformDirection(holder.matrixWorld);
@@ -283,10 +298,38 @@ export function handsOnGun(holder, rig, gun, leftTo = null) {
   const out = pistol ? 1.1 : 0.6;
   ik2(R.up, R.lo, R.tip, grip, grip.clone().addScaledVector(right, out).addScaledVector(down, 0.8).addScaledVector(fwd, pistol ? -0.1 : -0.3));
   setWorldQuat(R.wrist, gq.clone().multiply(rig.hands[0]));
+  if (oneHand) return;   // (the other arm is the caller's: pumpArms)
   ik2(L.up, L.lo, L.tip, fore, fore.clone().addScaledVector(right, -(out + 0.1)).addScaledVector(down, 0.9));
   setWorldQuat(L.wrist, gq.clone().multiply(rig.hands[1]));
 }
 export const CURL = { r: 0, l: 0 };
+
+/**
+ * Running with nothing in the hands (the gun put away at a sprint), or the free hand while a pistol is
+ * carried in the other: the arms pump, bent at the elbow, each swinging forward with the opposite leg.
+ * The swing is read off where the feet are, so it keeps in step with any clip. `k` blends it in (0…1);
+ * `which`: 'both' or 'left'.
+ */
+export function pumpArms(holder, rig, k, which = 'both') {
+  if (k <= 0.01) return;
+  holder.updateMatrixWorld(true);
+  const right = V().set(-1, 0, 0).transformDirection(holder.matrixWorld), fwd = V().set(0, 0, 1).transformDirection(holder.matrixWorld), down = V().set(0, -1, 0);
+  const [LL, RL] = rig.legs;
+  const lead = LL.foot.getWorldPosition(V()).sub(RL.foot.getWorldPosition(V())).dot(fwd);   // + with the left foot ahead
+  const s = Math.max(-1, Math.min(1, lead / 0.65));
+  rig.arms.forEach((arm, i) => {
+    if (i === 0 && which !== 'both') return;
+    const side = i === 0 ? 1 : -1, sw = i === 0 ? s : -s;   // the right arm comes forward with the left foot
+    const sh = arm.up.getWorldPosition(V());
+    const fore = Math.max(0, sw), back = Math.max(0, -sw);
+    // Forward: up toward the chest and in a little; back: down by the hip, at the side.
+    const hand = sh.clone().addScaledVector(fwd, 0.1 + 0.3 * sw).addScaledVector(down, 0.42 - 0.16 * fore + 0.06 * back).addScaledVector(right, side * (0.06 - 0.1 * fore));
+    if (k < 1) hand.lerp(arm.lo.localToWorld(arm.tip.clone()), 1 - k);
+    const pole = sh.clone().addScaledVector(fwd, -0.7).addScaledVector(down, 0.5).addScaledVector(right, side * 0.35);
+    ik2(arm.up, arm.lo, arm.tip, hand, pole);
+    arm.wrist.quaternion.slerp(rig.wristRest[i], k); arm.wrist.updateMatrixWorld(true);   // (a straight wrist, not round a rifle)
+  });
+}
 
 /** Taking a hit: the chest knocked back and twisted to one side (`k` 0…1…0 over the flinch). */
 export function flinch(holder, rig, k, side = 1) {
@@ -354,6 +397,11 @@ export function poseAction(holder, rig, pose, t, p) {
   }
   if (pose.lean) for (const [bone, share] of [[B.Spine, 0.35], [B.Spine1, 0.35], [B.Spine2, 0.3]]) { _q.setFromAxisAngle(right, -pose.lean * share); turnWorld(bone, _q); }
   if (pose.look) { _q.setFromAxisAngle(right, -pose.look); turnWorld(B.Neck, _q); }
+  if (pose.twist) {   // the body turned at the waist (a swing), the head turned back to keep looking ahead
+    const tw = pose.twist(t, p), upv = V().set(0, 1, 0);
+    for (const [bone, share] of [[B.Spine, 0.3], [B.Spine1, 0.35], [B.Spine2, 0.35]]) { _q.setFromAxisAngle(upv, tw * share); turnWorld(bone, _q); }
+    _q.setFromAxisAngle(upv, -tw * 0.6); turnWorld(B.Neck, _q);
+  }
   if (pose.headYaw) { _q.setFromAxisAngle(V().set(0, 1, 0), pose.headYaw * 0.35); turnWorld(B.Spine2, _q); _q.setFromAxisAngle(V().set(0, 1, 0), pose.headYaw * 0.65); turnWorld(B.Neck, _q); }
   const [AR, AL] = rig.arms;
   const r = pose.R(t, p), l = pose.L(t, p);

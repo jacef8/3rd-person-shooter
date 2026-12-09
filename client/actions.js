@@ -7,7 +7,8 @@
 //   flare    a burning flare held up overhead for the helicopter
 //   tablet   working a hacking tablet: terminals, locks, data hacks, hotwiring
 //   revive   kneeling over someone with a medkit
-//   hammer   building, upgrading, rebuilding, gathering
+//   hammer   building, upgrading, rebuilding
+//   chop     felling a tree or breaking rock: a two-handed axe, wound up over the right shoulder and swung in
 //   cook     kneeling, stirring a pan
 //   fish     a rod out over the water
 // Hand targets are in the person's own space: +Z ahead, +X to their left, metres above the soles.
@@ -21,7 +22,7 @@ export const ACT_POSE = {
   flare: 'flare', hotflare: 'flare',
   terminal: 'tablet', door: 'tablet', gatehack: 'tablet', datahack: 'tablet', hotwire: 'tablet',
   revive: 'revive',
-  upgrade: 'hammer', rebuild: 'hammer', harvest: 'hammer',
+  upgrade: 'hammer', rebuild: 'hammer', harvest: 'chop',
   cook: 'cook', fish: 'fish',
   eat: 'eat', heal: 'bandage',
   climb: 'climb', skate: 'skate', crawl: 'crawl',
@@ -30,6 +31,16 @@ export const ACT_POSE = {
 };
 
 const S = Math.sin, PI = Math.PI;
+/** Where the axe is in its swing (0: wound up, 1: in the wood): a bite with a jolt, a steady lift back
+ *  up, a moment at the top, then a swing that gets faster all the way in. About one chop a second. */
+const CHOP_HZ = 0.95;
+function chopS(t) {
+  const a = (t * CHOP_HZ) % 1;
+  if (a < 0.12) return 1 - 0.07 * Math.sin(PI * a / 0.12);
+  if (a < 0.62) { const k = (a - 0.12) / 0.5; return 1 - k * k * (3 - 2 * k); }
+  if (a < 0.7) return 0;
+  const k = (a - 0.7) / 0.3; return k * k * k;
+}
 const POSES = {
   // Two hands on the bar, levering: a few short heaves, then a big one.
   pry: { kneel: true, lean: 0.45, look: 0.25,
@@ -55,6 +66,14 @@ const POSES = {
   hammer: { lean: 0.3, look: 0.3,
     R: (t) => { const a = (t * 2.2) % 1, up = a < 0.65 ? a / 0.65 : 1 - (a - 0.65) / 0.35; return [-0.2, 1.08 + 0.36 * up, 0.46 - 0.12 * up]; },
     L: () => [0.1, 1.0, 0.52] },
+  // Chopping: feet set apart, the axe wound up behind the right shoulder (the body turned with it),
+  // then swung hard across into the trunk at waist height, a jolt as it bites, and back up again.
+  chop: { feet: true, lean: 0.12, look: 0.12, twist: (t) => -0.75 + 1.0 * chopS(t),
+    RF: () => [-0.2, 0.07, -0.14], LF: () => [0.19, 0.07, 0.2],
+    R: (t) => { const s = chopS(t); return [-0.4 + 0.32 * s, 1.52 - 0.47 * s + 0.08 * S(PI * s), 0.02 + 0.4 * s + 0.12 * S(PI * s)]; },
+    L: (t) => { const s = chopS(t); return [-0.24 + 0.08 * s, 1.3 - 0.3 * s, 0.14 + 0.14 * s + 0.08 * S(PI * s)]; },
+    RE: (t) => { const s = chopS(t); return [-0.7, 1.2 - 0.35 * s, -0.2 + 0.2 * s]; },
+    LE: () => [0.5, 0.8, -0.1] },
   // Kneeling at the fire, stirring.
   cook: { kneel: true, lean: 0.35, look: 0.3,
     R: (t) => [-0.08 + 0.07 * S(t * 3.5), 0.48, 0.5 + 0.07 * Math.cos(t * 3.5)],
@@ -178,6 +197,11 @@ function makeProps() {
   P.hammer = new THREE.Group();
   P.hammer.add(rod(0.02, 0.42, MAT.wood));
   const head = box(0.16, 0.065, 0.065, MAT.steel); head.position.y = 0.4; P.hammer.add(head);
+  // Axe: a long handle (along +Y from the end the left hand holds) and a head whose edge faces +X.
+  P.axe = new THREE.Group();
+  const helve = rod(0.017, 0.78, MAT.wood); helve.position.y = -0.06; P.axe.add(helve);
+  const ahead = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.09, 0.03), MAT.steel); ahead.position.set(0.04, 0.66, 0); P.axe.add(ahead);
+  const edge = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.13, 0.012), M({ color: 0xb9c0c7, metalness: 0.8, roughness: 0.3 })); edge.position.set(0.145, 0.66, 0); P.axe.add(edge);
   // Pan for cooking.
   P.pan = new THREE.Group();
   const pan = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.11, 0.05, 14), MAT.dark); pan.position.y = 0.04; P.pan.add(pan);
@@ -196,12 +220,13 @@ function makeProps() {
   P.kit.add(at(box(0.2, 0.08, 0.14, MAT.red), 0, 0, 0));
   P.kit.add(at(box(0.04, 0.004, 0.1, MAT.white), 0, 0.042, 0));
   P.kit.add(at(box(0.1, 0.004, 0.04, MAT.white), 0, 0.042, 0));
-  for (const k of ['crowbar', 'locker', 'flag', 'flare', 'tablet', 'medkit', 'hammer', 'pan', 'rod', 'line', 'can', 'kit']) { P[k].visible = false; P[k].traverse((o) => { if (o.isMesh) o.castShadow = true; }); }
+  for (const k of ['crowbar', 'locker', 'flag', 'flare', 'tablet', 'medkit', 'hammer', 'axe', 'pan', 'rod', 'line', 'can', 'kit']) { P[k].visible = false; P[k].traverse((o) => { if (o.isMesh) o.castShadow = true; }); }
   return P;
 }
-const PROPS_OF = { pry: ['crowbar'], plant: ['flag'], flare: ['flare'], tablet: ['tablet'], revive: ['medkit'], hammer: ['hammer'], cook: ['pan'], fish: ['rod', 'line'], eat: ['can'], bandage: ['kit'], climb: [], skate: [], crawl: [], stash: ['locker'], pickup: [], rummage: [], getup: [], fallen: [] };
+const PROPS_OF = { pry: ['crowbar'], plant: ['flag'], flare: ['flare'], tablet: ['tablet'], revive: ['medkit'], hammer: ['hammer'], chop: ['axe'], cook: ['pan'], fish: ['rod', 'line'], eat: ['can'], bandage: ['kit'], climb: [], skate: [], crawl: [], stash: ['locker'], pickup: [], rummage: [], getup: [], fallen: [] };
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
+const _d = new THREE.Vector3(), _s = new THREE.Vector3(), _n = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0), _m = new THREE.Matrix4();
 /** Put a prop at a hand, turned with the person (yaw) plus its own tilt. */
 function inHand(holder, prop, hand, rx, ry = 0, rz = 0) {
   holder.worldToLocal(_v.copy(hand));
@@ -221,7 +246,7 @@ export function updateAction(g, kind, p, dt, extra = {}) {
   if (P) {
     const show = pose ? new Set(PROPS_OF[ACT_POSE[kind]]) : new Set();
     if (kind === 'breakbox') show.add('locker');
-    for (const k of ['crowbar', 'locker', 'flag', 'flare', 'tablet', 'medkit', 'hammer', 'pan', 'rod', 'line', 'can', 'kit']) P[k].visible = show.has(k);
+    for (const k of ['crowbar', 'locker', 'flag', 'flare', 'tablet', 'medkit', 'hammer', 'axe', 'pan', 'rod', 'line', 'can', 'kit']) P[k].visible = show.has(k);
     if (!pose) { u.actT = 0; u.actKind = null; return false; }
   }
   if (!pose || !u.rig) return false;
@@ -258,6 +283,15 @@ export function updateAction(g, kind, p, dt, extra = {}) {
   } else if (name === 'hammer') {
     const a = (t * 2.2) % 1, up = a < 0.65 ? a / 0.65 : 1 - (a - 0.65) / 0.35;
     inHand(g, P.hammer, R, 0.9 + 1.0 * up, 0, 0.25);
+  } else if (name === 'chop') {
+    // The handle runs from the left hand (near its end) up through the right; the edge leads the swing.
+    const a = g.worldToLocal(_v.copy(L)), b = g.worldToLocal(_w.copy(R));
+    const d = _d.copy(b).sub(a).normalize(), side = _s.crossVectors(_up, d);
+    if (side.lengthSq() < 1e-4) side.set(1, 0, 0); side.normalize();
+    const n = _n.crossVectors(side, d);
+    _m.makeBasis(side, d, n);
+    P.axe.quaternion.setFromRotationMatrix(_m);
+    P.axe.position.copy(a).addScaledVector(d, -0.05);
   } else if (name === 'cook') {
     holder2(g, L, L, _w);
     P.pan.position.set(_w.x - 0.05, Math.max(0.02, _w.y - 0.12), _w.z + 0.05);

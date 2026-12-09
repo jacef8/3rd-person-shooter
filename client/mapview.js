@@ -7,6 +7,33 @@ export function fillBox(g, b, X, Z, min = 1) {
   for (const [lx, lz] of [[-b.hw, -b.hd], [b.hw, -b.hd], [b.hw, b.hd], [-b.hw, b.hd]]) g.lineTo(X(b.cx + lx * b.ca - lz * b.sa), Z(b.cz + lx * b.sa + lz * b.ca));
   g.closePath(); g.fill();
 }
+/**
+ * Railways drawn close up (the zoomed-in map and the minimap): grey ballast, dark ties across it and
+ * the two steel rails, at their real size once zoomed in that far. `sx`/`sz` turn world x/z into the
+ * canvas, `k` is canvas units per metre; only the parts inside the box are drawn.
+ */
+export function drawRails(g, map, sx, sz, k, minX, minZ, maxX, maxZ) {
+  const segs = [];
+  for (const r of map.rails || []) for (let i = 0; i < r.pts.length - 1; i++) {
+    const [x1, z1] = r.pts[i], [x2, z2] = r.pts[i + 1];
+    if (Math.max(x1, x2) < minX || Math.min(x1, x2) > maxX || Math.max(z1, z2) < minZ || Math.min(z1, z2) > maxZ) continue;
+    segs.push([x1, z1, x2, z2, r.narrow]);
+  }
+  if (!segs.length) return;
+  g.save(); g.lineCap = 'butt'; g.setLineDash([]);
+  const line = (x1, z1, x2, z2) => { g.beginPath(); g.moveTo(sx(x1), sz(z1)); g.lineTo(sx(x2), sz(z2)); g.stroke(); };
+  g.strokeStyle = '#8b857c'; for (const [x1, z1, x2, z2, n] of segs) { g.lineWidth = Math.max(5, (n ? 2.6 : 3.4) * k); line(x1, z1, x2, z2); }   // ballast
+  g.strokeStyle = '#4a3a2c'; g.setLineDash([Math.max(1, 0.24 * k), Math.max(1.5, 0.36 * k)]);
+  for (const [x1, z1, x2, z2, n] of segs) { g.lineWidth = Math.max(4, (n ? 1.8 : 2.6) * k); line(x1, z1, x2, z2); }   // ties
+  g.setLineDash([]); g.strokeStyle = '#2a2a2c';
+  for (const [x1, z1, x2, z2, n] of segs) {   // the two rails (one dark line when they'd sit on top of each other)
+    const half = (n ? 0.5 : 0.72), len = Math.hypot(x2 - x1, z2 - z1) || 1, ox = -(z2 - z1) / len * half, oz = (x2 - x1) / len * half;
+    g.lineWidth = Math.max(0.8, 0.12 * k);
+    if (half * 2 * k < 3) { g.lineWidth = Math.max(1.4, 0.8 * k); line(x1, z1, x2, z2); continue; }
+    line(x1 + ox, z1 + oz, x2 + ox, z2 + oz); line(x1 - ox, z1 - oz, x2 - ox, z2 - oz);
+  }
+  g.restore();
+}
 /** Map colours: state routes amber, main roads light, streets a shade darker, dirt tracks brown. */
 const roadColor = (r) => (r.dirt ? COL.dirt : r.hw ? COL.route : (r.width || 12) >= 8 ? COL.road : COL.street);
 const HIDDEN = new Set(['furn', 'yard', 'encamp', 'deckslab', 'border', 'cover', 'rock', 'car', 'terminal', 'boulder', 'cactus', 'canopy', 'caveroof', 'jetty', 'scrub', 'tree', 'pine', 'rail', 'tower', 'beacon', 'pole', 'fence', 'equipment', 'marker', 'windsock', 'plane']);
@@ -391,6 +418,7 @@ export function drawMap(canvas, map, base, view, markers, hereRoad = null) {
     }
     g.imageSmoothingEnabled = true;
     g.drawImage(d.canvas, sx(d.minX), sz(d.minZ), (d.maxX - d.minX) * k, (d.maxZ - d.minZ) * k);
+    drawRails(g, map, sx, sz, k, minX, minZ, maxX, maxZ);   // (under the roads: they cross over it)
     g.strokeStyle = COL.road; g.lineCap = 'round';
     for (const r of [...inView].sort((a, b) => (a.hw ? 1 : 0) - (b.hw ? 1 : 0))) { g.strokeStyle = roadColor(r); g.lineWidth = Math.max(r.hw ? 3 : 1.5, (r.width || 12) * k); g.beginPath(); g.moveTo(sx(r.x1), sz(r.z1)); g.lineTo(sx(r.x2), sz(r.z2)); g.stroke(); }
     for (const b of map.grid.rect(minX, minZ, maxX, maxZ, [], true)) {

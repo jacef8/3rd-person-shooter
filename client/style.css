@@ -941,6 +941,14 @@ body.touchui .tbtn.zoom { right: calc(100px + env(safe-area-inset-right)); botto
 .irow.hot .tx small { color: #ff8a3d; font-weight: 700; }
 .irow.idle { opacity: 0.78; }
 #invBar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: center; min-height: 78px; padding: 10px 14px; background: var(--surface-2, var(--surface)); border: 1px solid var(--line); border-radius: 14px; }
+#invNote { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 8px 14px; border-radius: 12px; background: var(--surface-2, var(--surface)); border: 1px solid var(--accent); color: var(--ink); font: 700 15px/1.3 var(--font-text); }
+#invNote[hidden] { display: none; }
+#invNote.bad { border-color: #e5484d; }
+#invNote .bar { flex: 1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+#invNote .bar i { display: block; height: 100%; background: var(--accent); }
+.irow.did { animation: irowDid 900ms ease-out; }
+@keyframes irowDid { 0% { background: var(--accent); border-color: var(--accent); } 100% { background: var(--surface); } }
+@media (prefers-reduced-motion: reduce) { .irow.did { animation: none; outline: 2px solid var(--accent); } }
 #invBar .info { display: flex; gap: 12px; align-items: center; min-width: 0; }
 #invBar .info .ic { font-size: 34px; line-height: 1; }
 #invBar .info h3 { margin: 0 0 2px; font-size: 16px; }

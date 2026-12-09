@@ -92,7 +92,7 @@ function stepRide(terrain, b, input, dt, env) {
   speed += Math.max(-rate, Math.min(rate, target - speed));
   // Wheels only steer while rolling, and less at speed; a horse or a board turns on the spot.
   const grip = def.animal || def.stand ? Math.min(1, 0.6 + Math.abs(speed) / 4) : Math.min(1, Math.abs(speed) / 3.5);
-  const fast = 1 / (1 + Math.max(0, Math.abs(speed) - 12) / 16);
+  const fast = 1 / (1 + Math.max(0, Math.abs(speed) - 12) / 20);
   const yaw = b.yaw - steer * def.turn * grip * fast * dt * (speed < -0.1 ? -1 : 1);
   const fx = Math.sin(yaw), fz = Math.cos(yaw), dist = speed * dt, r = def.wid / 2;
   const solids = env.solids ? env.solids(b.x, b.z, Math.abs(dist) + def.len) : [];

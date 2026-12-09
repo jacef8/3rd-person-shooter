@@ -22,11 +22,11 @@ import { styleOf as roomStyle } from '/interior.js';
 import { createPost, gradeGLSL, GRADE } from '/post.js';
 import { OUTFITS as LOOK_OUTFITS, DYES, cleanLook } from '/shared/looks.js';
 import { Sky as EnvSky } from '/addons/objects/Sky.js';
-import { attachPerson, animatePerson, handsOnGun, handsOnBars, chestAt, hangFrom, preloadPeople, flinch } from '/people.js';
+import { attachPerson, animatePerson, handsOnGun, handsOnBars, pumpArms, chestAt, hangFrom, preloadPeople, flinch } from '/people.js';
 import { ACT_POSE, updateAction, disposeActionProps } from '/actions.js';
 import { startLobbyFx } from '/lobbyfx.js';
 import { createWorldView, SKY_HORIZON } from '/worldview.js';
-import { buildMapBase, drawMap, mapGroundColor, sampleLand, sampleLandAsync, fillBox, drawIcon, prepareMapColors, setMapDetail, ICONS } from '/mapview.js';
+import { buildMapBase, drawMap, mapGroundColor, sampleLand, sampleLandAsync, fillBox, drawRails, drawIcon, prepareMapColors, setMapDetail, ICONS } from '/mapview.js';
 import { PIECES, BUILD, TOOLS, CRAFTS, pieceBox, structureBox, structureBoxes, planPiece, isKitPiece } from '/shared/building.js';
 import { CLAIM, HOME_LEVEL_XP, MAX_HOME_LEVEL, HOME_LEVEL_TEXT, homePerks, RAIDS, hourLabel, windowText } from '/shared/claims.js';
 import { VEHICLE_TYPES, HOME_KINDS } from '/shared/world.js';
@@ -969,7 +969,20 @@ function animateBoats(dt, now) {
       g.rotation.x += (pitch - g.rotation.x) * Math.min(1, dt * 8);
       const moved = Math.hypot(g.position.x - px, g.position.z - pz), fwd = (g.position.x - px) * fx + (g.position.z - pz) * fz >= 0 ? 1 : -1;
       const speed = dt > 0 ? moved / dt : 0;
-      for (const w of u.wheels) w.pivot.rotation.x += (moved * fwd) / w.r;
+      // How hard it's turning, speeding up or slowing down, for the steering and the springs.
+      const dyaw = dt > 0 ? Math.atan2(Math.sin(g.rotation.y - (u.lastYaw ?? g.rotation.y)), Math.cos(g.rotation.y - (u.lastYaw ?? g.rotation.y))) / dt : 0;
+      const vs = (local ? local.speed : speed * fwd) || 0;
+      u.vs = u.vs ?? vs; u.acc = (u.acc || 0) + (((dt > 0 ? (vs - u.vs) / dt : 0)) - (u.acc || 0)) * Math.min(1, dt * 5); u.vs = vs;
+      u.yawRate = (u.yawRate || 0) + (dyaw - (u.yawRate || 0)) * Math.min(1, dt * 8);
+      // Front wheels point where it's going (from how fast it turns for its speed), and every wheel rolls.
+      const wb = def.len * 0.62, steerTo = Math.abs(vs) > 0.5 ? Math.max(-0.55, Math.min(0.55, Math.atan(u.yawRate * wb / vs))) : (u.wheelSteer || 0);
+      u.wheelSteer = (u.wheelSteer || 0) + (steerTo - (u.wheelSteer || 0)) * Math.min(1, dt * 10);
+      for (const w of u.wheels) { w.pivot.rotation.x += (moved * fwd) / w.r; if (w.front) w.pivot.rotation.y = u.wheelSteer * (def.lean ? 0.5 : 1); }
+      // The body on its springs: squats as it pulls away, dips its nose under the brakes, leans out of a corner.
+      if (u.shells) {
+        const sp = Math.max(-0.028, Math.min(0.028, -u.acc * 0.0028 * Math.sign(vs || 1))), sr = def.lean ? 0 : Math.max(-0.045, Math.min(0.045, vs * u.yawRate * 0.0028));
+        for (const sh of u.shells) { sh.rotation.x += (sp - sh.rotation.x) * Math.min(1, dt * 6); sh.rotation.z += (sr - sh.rotation.z) * Math.min(1, dt * 6); }
+      }
       // Bikes lean into turns.
       let turn = 0;
       if (def.lean) { const dyaw = Math.atan2(Math.sin(g.rotation.y - (u.lastYaw ?? g.rotation.y)), Math.cos(g.rotation.y - (u.lastYaw ?? g.rotation.y))); turn = dt > 0 ? (dyaw / dt) * Math.min(1, speed / 8) : 0; }
@@ -1529,10 +1542,18 @@ function updateCharacterMesh(g, c, dt) {
     // hands: low and pointed down at the ground ahead when you're just carrying it, pushed out at eye
     // height, arms near straight, when you aim or shoot.
     const pistol = gunObj?.userData.archetype === 'sidearm';
-    if (pistol) u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.06 + 0.02 * u.aimK, -0.2 + 0.36 * u.aimK, 0.36 + 0.16 * u.aimK);   // (low ready a little out from the body, so the forearms show)
-    else u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.17 + 0.07 * u.aimK, 0.17 * u.aimK, 0.26 - 0.02 * u.aimK);
+    // Running (not shooting) with a pistol: it's carried in the right hand by the chest, nose down,
+    // and the left arm pumps; walking, standing or shooting, both hands are on it.
+    const running = !still && !act && (u.rig?.gait === 'run' || u.rig?.gait === 'sprint') && (u.rig?.cur || '').match(/^(run_|sprint)/);
+    u.prK = (u.prK || 0) + ((pistol && armed && running && !aimNow ? 1 : 0) - (u.prK || 0)) * Math.min(1, adt * 10);
+    // And at a sprint, the gun put away: both arms pump.
+    u.spK = (u.spK || 0) + ((!gunObj && running && !seated && !c.downed && !c.sw && !c.boat ? 1 : 0) - (u.spK || 0)) * Math.min(1, adt * 10);
+    if (pistol) {
+      const bob = u.prK * 0.025 * Math.sin((u.rig?.phase || 0) * Math.PI * 4);   // (a bounce with each step)
+      u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.06 + 0.02 * u.aimK - 0.08 * u.prK, -0.2 + 0.36 * u.aimK + 0.08 * u.prK + bob, 0.36 + 0.16 * u.aimK - 0.16 * u.prK);   // (low ready a little out from the body, so the forearms show)
+    } else u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.17 + 0.07 * u.aimK, 0.17 * u.aimK, 0.26 - 0.02 * u.aimK);
     // (Nose down at low ready: a pistol always, and the long gun of somebody in a camp who has no quarrel with you.)
-    u.gunTilt = pistol ? 0.55 * (1 - u.aimK) : c.kind === 'local' && c.mood !== 2 ? 0.62 * (1 - u.aimK) : 0;
+    u.gunTilt = pistol ? 0.55 * (1 - u.aimK) + 0.45 * u.prK : c.kind === 'local' && c.mood !== 2 ? 0.62 * (1 - u.aimK) : 0;
     // Hit: a flinch, the chest knocked back and twisted for a moment.
     if (c.hp != null) { if (u.lastHp != null && c.hp < u.lastHp - 0.5 && !c.dead) { u.hitAt = now; u.hitSide = Math.random() < 0.5 ? -1 : 1; } u.lastHp = c.hp; }
     gunPose(g, c, now, adt);
@@ -1541,7 +1562,11 @@ function updateCharacterMesh(g, c, dt) {
     } else if (fine && armed) {
       const mag = u.rlEnd && now < u.rlEnd && gunObj.userData.mag ? gunObj.userData.mag.getWorldPosition(new THREE.Vector3()) : null;
       const f = mag ? 1 - (u.rlEnd - now) / u.rlDur : 0;
-      handsOnGun(g, u.rig, gunObj, mag && f > 0.12 && f < 0.8 ? mag : null);
+      const oneHand = u.prK > 0.5 && !mag;
+      handsOnGun(g, u.rig, gunObj, mag && f > 0.12 && f < 0.8 ? mag : null, oneHand);
+      if (oneHand) pumpArms(g, u.rig, Math.min(1, (u.prK - 0.5) * 2), 'left');
+    } else if (fine && u.spK > 0.01 && !onRide) {
+      pumpArms(g, u.rig, u.spK, 'both');
     } else if (fine && onRide && c.seat === 0) {
       // Driving: both hands on the wheel, the bars or the reins (in the ride's own frame, so they
       // tilt and lean with it). The wheel turns a little with the steering.
@@ -1839,6 +1864,7 @@ function deviceKeys(text) {
 }
 function toast(text) {
   text = deviceKeys(text);
+  if (!$('inventory').hidden) invNote(text);   // (the bag covers the toasts)
   const now = performance.now();
   if ((toastQ.shown.get(text) || 0) > now - 6000 || toastQ.queue.includes(text)) return;
   toastQ.queue.push(text);
@@ -1905,6 +1931,7 @@ function drawMinimap() {
   g.drawImage(mmTerrain.canvas, X(mmTerrain.x - mmTerrain.span / 2), Z(mmTerrain.z - mmTerrain.span / 2), mmTerrain.span * k, mmTerrain.span * k);
   // Roads, as on the big map: state routes amber, main roads light, streets a shade darker, tracks brown.
   const mmRoads = state.map.roadsNear(state.x, state.z, view * 1.42);
+  drawRails(g, state.map, X, Z, k, state.x - view * 1.42, state.z - view * 1.42, state.x + view * 1.42, state.z + view * 1.42);
   g.lineCap = 'round';
   for (const r of [...mmRoads].sort((a, b) => (a.hw ? 1 : 0) - (b.hw ? 1 : 0))) {
     g.strokeStyle = r.dirt ? '#b08d58' : r.hw ? '#f0b54a' : (r.width || 12) >= 8 ? '#e4ddcc' : '#c9c2b0';
@@ -2887,6 +2914,7 @@ function invRow(key, o) {
   const acts = o.acts || {};
   t.className = 'irow' + (o.big ? ' big' : '') + (o.mini ? ' mini' : '') + (invUi.sel === key ? ' sel' : '') + (o.hot ? ' hot' : '') + (o.loose && !o.hot ? ' loose' : '') + (acts.a || acts.x || acts.y || o.more?.length ? '' : ' idle') + (o.inHand ? ' inhand' : '');
   t.dataset.pad = key;
+  if (invUi.did && performance.now() - invUi.did.at < 700 && (invUi.did.key === key || (o.item?.id && o.item.id === invUi.did.id))) t.classList.add('did');
   t.style.setProperty('--bar', o.color || '#5a5f68');
   t.innerHTML = `<span class="ic">${tileIcon(key, o)}</span><span class="tx"><b>${o.title}</b>${o.tag ? `<small>${o.tag}</small>` : ''}${o.chips || ''}${acts.a ? `<span class="qa"><kbd class="padonly">Ⓐ</kbd> ${acts.a[0]}</span>` : ''}</span>`;
   t.onfocus = () => invSelect(key);
@@ -2905,7 +2933,21 @@ function invSelect(key) {
 function invAct(which) {
   const o = invUi.sel && invUi.rows.get(invUi.sel);
   const a = o?.acts?.[which];
-  if (a) { sfx.click(true); a[1](); }
+  if (!a) return;
+  sfx.click(true);
+  // Show it happened: the line flashes, and a note over the bar says what was done (and, for
+  // something that takes a moment, how far along it is). The server's answer lands there too.
+  const said = a[1]();
+  invUi.did = { id: o.item?.id || null, key: invUi.sel, at: performance.now() };
+  document.querySelector(`#inventory .irow[data-pad="${CSS.escape(invUi.sel)}"]`)?.classList.add('did');
+  if (said !== false) invNote(`✓ ${a[0]}: ${o.title.replace(/<[^>]*>/g, '')}`);
+}
+/** A line over the bag's bar: what you just did, or what came back. `bad`: it didn't work. */
+function invNote(text, { bad = false, ms = 2600 } = {}) {
+  const el = $('invNote');
+  if (!el || $('inventory').hidden || (state.hack && el.dataset.k === 'prog')) return;
+  el.dataset.k = ''; el.hidden = false; el.textContent = text; el.classList.toggle('bad', bad);
+  clearTimeout(invNote.t); invNote.t = setTimeout(() => { if (!state.hack) el.hidden = true; }, ms);
 }
 /** The bar along the bottom: all about the highlighted thing, and every choice it has. */
 function renderInvBar() {
@@ -3007,7 +3049,7 @@ function buildInvColumns() {
       acts.a = [lab(first), () => send({ t: 'inv', action: 'equip', itemId: it.id, slot: first })];
       acts.y = [lab(other), () => send({ t: 'inv', action: 'equip', itemId: it.id, slot: other })];
     } else if (it.kind === 'weapon' || it.kind === 'armor') acts.a = ['Equip', () => send({ t: 'inv', action: 'equip', itemId: it.id })];
-    if (it.kind === 'medkit') acts.a = ['Use', () => send({ t: 'inv', action: 'use' })];
+    if (it.kind === 'medkit') acts.a = ['Use', () => { const me = state.me; if (me && me.hp >= me.maxHp && (me.armor || 0) >= (me.maxArmor || 0)) { invNote('Already at full health: nothing to patch up', { bad: true }); return false; } send({ t: 'inv', action: 'use' }); }];
     if (it.kind === 'lockbox') acts.a = ['Break it open', () => { send({ t: 'inv', action: 'breakbox', itemId: it.id }); closeInventory(); }];
     if (it.kind === 'flare') acts.a = ['Fire it', () => { send({ t: 'inv', action: 'flare', itemId: it.id }); closeInventory(); }];
     if (it.kind === 'hotflare') acts.a = ['Fire it: hot drop', () => { send({ t: 'inv', action: 'hotdrop', itemId: it.id }); closeInventory(); }];
@@ -3134,6 +3176,7 @@ function openInventory() {
 function closeInventory() {
   state.invOpen = false;
   $('inventory').hidden = true;
+  $('invNote').hidden = true; $('invNote').dataset.k = '';
   if (state.container) { state.container = null; send({ t: 'closeContainer' }); }
 }
 
@@ -5023,6 +5066,13 @@ function drawMarkers() {
     hb.querySelector('i').style.width = `${f * 100}%`;
     hb.querySelector('span').textContent = { terminal: 'HACKING TERMINAL', door: 'BYPASSING LOCK', gatehack: 'BYPASSING LOCK', drop: 'OPENING SUPPLY DROP', crate: 'RECOVERING CRATE', revive: 'REVIVING', datahack: 'DATA HACK', claim: 'PLANTING CLAIM MARKER', harvest: 'GATHERING', upgrade: 'BUILDING', raid: 'BREAKING IN', claimBuilding: 'CLAIMING BUILDING', cook: 'COOKING', fish: 'FISHING', hotwire: 'HOTWIRING', breakbox: 'PRYING OPEN THE LOCKER', rebuild: 'REBUILDING', selfrevive: 'PATCHING YOURSELF UP', eat: 'EATING', heal: 'USING MEDKIT', stash: 'STASHING YOUR HAUL' }[state.hack.kind] + (state.hack.helpers ? ` · ${state.hack.helpers} helping` : '') + (state.hack.kind === 'stash' ? ' — stay inside' : state.hack.kind === 'eat' || state.hack.kind === 'heal' ? ' — walking is fine, sprinting stops it' : ' — hold still');
   } else hb.hidden = true;
+  // With the bag open it covers that bar: show the progress in the bag's note instead.
+  const note = $('invNote');
+  if (state.hack && !$('inventory').hidden) {
+    const f = Math.min(1, (now - state.hack.start) / state.hack.total), label = hb.querySelector('span').textContent || 'WORKING';
+    if (note.dataset.k !== 'prog') { note.dataset.k = 'prog'; note.classList.remove('bad'); note.innerHTML = '<span></span><span class="bar"><i></i></span>'; }
+    note.hidden = false; note.firstChild.textContent = label.charAt(0) + label.slice(1).toLowerCase(); note.querySelector('i').style.width = `${f * 100}%`;
+  } else if (note.dataset.k === 'prog') { note.dataset.k = ''; note.hidden = true; }
   // Stun flash fades out over the stun.
   const sf = $('stunfx'), sLeft = (state.stunnedUntil || 0) - performance.now();
   sf.style.opacity = sLeft > 0 ? Math.min(0.85, 0.25 + sLeft / 4000) : 0;
@@ -6485,9 +6535,15 @@ function frame(now) {
         state.yaw += d * Math.min(1, dt * 1.2);
       }
       if (state.boat) {
-        const n = stepBoat(state.map.terrain, state.boat, free ? { throttle: f + pad.moveY + touch.moveY, steer: r + pad.moveX + touch.moveX } : {}, dt, rideEnv());
-        if (n.hit) { state.boat.crash = Math.max(state.boat.crash || 0, n.hit); sfx.hurt?.(); }
-        Object.assign(state.boat, n);
+        // Real time, in steps of at most 1/20 s: on a slow frame (a phone, a busy town) the frame's
+        // time is capped at 1/20 s, which had the ride crawling along in slow motion.
+        const input = free ? { throttle: f + pad.moveY + touch.moveY, steer: r + pad.moveX + touch.moveX } : {}, env = rideEnv();
+        const rdt = Math.max(dt, Math.min(0.25, rawMs / 1000)), steps = Math.ceil(rdt / 0.05 - 1e-6);
+        for (let i = 0; i < steps; i++) {
+          const n = stepBoat(state.map.terrain, state.boat, input, rdt / steps, env);
+          if (n.hit) { state.boat.crash = Math.max(state.boat.crash || 0, n.hit); sfx.hurt?.(); }
+          Object.assign(state.boat, n);
+        }
         state.boatThrottle = free ? Math.max(-1, Math.min(1, f + pad.moveY + touch.moveY)) : 0;
       }
     }
@@ -6650,9 +6706,9 @@ function frame(now) {
     : state.gesture && nowP < state.gesture.until ? { act: state.gesture.kind, ap: (nowP - state.gesture.start) / (state.gesture.until - state.gesture.start) }
       : state.container && state.invOpen ? { act: 'rummage', ap: 0 } : {};
   setHolstered(selfMesh, !!state.me && !state.me.boat && (state.sprint || state.swim || now < (state.drawUntil || 0) - 150));   // gun on your back at a sprint
+  animateBoats(dt, now);   // (first: whoever's riding sits where the ride is this frame, not where it was)
   updateCharacterMesh(selfMesh, { ...myAct, hp: state.me?.hp, slide: !!state.slide, rl: myRl, tiltK: state.air ? 1 : Math.min(1, dt * 4.5), x: state.x, z: state.z, yaw: touch.freeLook ? touch.freeLook.yaw : state.yaw, crouch: state.crouch || (state.prone && !proneSettled()), prone: state.prone, dead: !alive, downed: !!state.me?.downed, boat: state.me?.boat?.id || null, seat: state.me?.boat?.seat, aim: state.aiming, pitch: touch.freeLook ? touch.freeLook.pitch : state.pitch, air: state.air?.mode, alt: state.air?.alt ?? state.hop?.alt, y: state.swim ? SWIM_Y - state.dive : myY(), ...(state.swim ? { sw: 1 } : {}), ...(state.hop?.ladder ? { lad: 1, yaw: Math.atan2(state.hop.dir[0], state.hop.dir[1]) } : {}) }, 1);
   animateFlyBys(dt);
-  animateBoats(dt, now);
   rideSounds(dt);
   sfx.tick();
   const tPl = performance.now();
@@ -6727,7 +6783,8 @@ function frame(now) {
   sfx.setListener(camera.position.x, camera.position.y, camera.position.z, state.yaw);
   // Optic zoom sets ADS field of view; handling sets how fast you get there.
   const ws = me && weaponStats(me.inv[me.active]);
-  const fov = aim && ws ? 70 / Math.max(1.4, ws.zoom + (state.zoomAlt ? ws.zoomAlt : 0)) : state.slide ? 80 : state.sprint ? 77 : 70;   // wider at a sprint, wider still on a slide
+  const rideFast = state.boat && BOATS[state.boat.type]?.land ? Math.min(1, Math.max(0, Math.abs(state.boat.speed || 0) - 8) / 32) : 0;   // a ride at speed: the view opens up
+  const fov = aim && ws ? 70 / Math.max(1.4, ws.zoom + (state.zoomAlt ? ws.zoomAlt : 0)) : state.slide ? 80 : state.sprint ? 77 : 70 + rideFast * 12;   // wider at a sprint, wider still on a slide
   updateSight(aim ? ws : null, now);
   const adsRate = ws ? 4 + ws.handling / 6 : 12;
   if (Math.abs(camera.fov - fov) > 0.1) { camera.fov += (fov - camera.fov) * Math.min(1, dt * adsRate); camera.updateProjectionMatrix(); }

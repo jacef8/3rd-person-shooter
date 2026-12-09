@@ -20,7 +20,7 @@ let lowOnly = false;
 export function vehicleDetail(low) { lowOnly = !!low; }
 function realModel(name) {
   if (!realCache.has(name)) realCache.set(name, gltf.loadAsync(`/models/vehicles/${name}.glb`).then((g) => {
-    const m = mergeByMaterial(g.scene);
+    const m = rigWheels(mergeByMaterial(g.scene), WHEELS[name.replace(/_lo$/, '')]);
     m.traverse((o) => { if (o.isMesh) { o.geometry.userData.shared = true; o.castShadow = true; } });
     return m;
   }).catch((e) => { console.warn('vehicle', name, e); return null; }));
@@ -50,6 +50,52 @@ function mergeByMaterial(root) {
     const merged = parts.length === 1 ? parts[0] : mergeGeometries(parts, false);
     if (!merged) { for (const g of list) out.add(new THREE.Mesh(g, mat)); continue; }
     out.add(new THREE.Mesh(merged, mat));
+  }
+  return out;
+}
+// Where each model's wheels are (in its own one-unit-long space, front at +Z, ground at y = 0;
+// measured from the models): the axles along Z, the tyre radius, and how far out from the middle a
+// car's wheel starts (a bike's wheels sit within `x` of the middle). Real models come as one piece,
+// wheels and all; these let the wheels be cut out so they can roll and steer.
+const WHEELS = {
+  sedan: { z: [0.326, -0.274], r: 0.074, x: 0.14 },
+  suv: { z: [0.298, -0.294], r: 0.076, x: 0.145 },
+  classic: { z: [0.3245, -0.211], r: 0.0735, x: 0.15 },
+  pickup: { z: [0.373, -0.292], r: 0.068, x: 0.105 },
+  motorcycle: { z: [0.354, -0.342], r: 0.146, x: 0.035, bike: true },
+};
+/**
+ * Split a merged model into a body (`shell`, which leans and dips on its springs) and one pivot per
+ * wheel at its hub (which rolls, and steers at the front). A triangle goes with a wheel when all
+ * three corners are inside that tyre; everything else stays body. The pieces share the model's
+ * vertex data, each drawing its own share of the triangles.
+ */
+function rigWheels(root, spec) {
+  if (!spec) return root;
+  const out = new THREE.Group(), shell = new THREE.Group();
+  shell.userData.shell = true; shell.position.y = spec.r; out.add(shell);   // (it tips about the axles, not the road)
+  const sides = spec.bike ? [0] : [1, -1], pivots = new Map();
+  for (const [a, zc] of spec.z.entries()) for (const sx of sides) {
+    const pv = new THREE.Group(); pv.position.set(spec.bike ? 0 : sx * (spec.x + 0.03), spec.r, zc); pv.rotation.order = 'YXZ';
+    pv.userData.wheel = { front: a === 0, r: spec.r }; out.add(pv); pivots.set(`${a}${sx}`, pv);
+  }
+  const which = (x, y, z) => {
+    const a = Math.abs(z - spec.z[0]) < Math.abs(z - spec.z[1]) ? 0 : 1, d = Math.hypot(y - spec.r, z - spec.z[a]);
+    if (spec.bike) return Math.abs(x) <= spec.x && d >= spec.r * 0.45 && d <= spec.r * 0.99 ? `${a}0` : null;   // (rim and tyre: not the fork, the hub or the fender)
+    return Math.abs(x) >= spec.x && d <= spec.r * 1.04 ? `${a}${Math.sign(x)}` : null;
+  };
+  for (const mesh of [...root.children]) {
+    const geo = mesh.geometry, pos = geo.attributes.position, idx = geo.index, n = idx ? idx.count : pos.count;
+    const body = [], parts = new Map();
+    for (let t = 0; t < n; t += 3) {
+      const v = [0, 1, 2].map((k) => (idx ? idx.getX(t + k) : t + k));
+      const w = v.map((i) => which(pos.getX(i), pos.getY(i), pos.getZ(i)));
+      const list = w[0] && w[0] === w[1] && w[0] === w[2] ? (parts.get(w[0]) || parts.set(w[0], []).get(w[0])) : body;
+      list.push(v[0], v[1], v[2]);
+    }
+    const piece = (tris) => { const g = new THREE.BufferGeometry(); for (const [k, at] of Object.entries(geo.attributes)) g.setAttribute(k, at); g.setIndex(tris); g.boundingSphere = geo.boundingSphere || (geo.computeBoundingSphere(), geo.boundingSphere); return new THREE.Mesh(g, mesh.material); };
+    const b = piece(body); b.position.y = -spec.r; shell.add(b);
+    for (const [k, tris] of parts) { const pv = pivots.get(k), m = piece(tris); m.position.copy(pv.position).negate(); pv.add(m); }
   }
   return out;
 }
@@ -95,6 +141,10 @@ function useReal(g, name, len, { fade = false } = {}) {
     for (const c of body.children) c.visible = false;
     body.add(m);
     g.userData.real = m;
+    // The real model's own wheels roll (and steer) from here on; its body rides on its springs.
+    const wheels = [], shells = [];
+    m.traverse((o) => { if (o.userData.wheel) wheels.push({ pivot: o, r: o.userData.wheel.r * len, front: o.userData.wheel.front }); if (o.userData.shell) shells.push(o); });
+    if (wheels.length) { g.userData.wheels = wheels; g.userData.shells = shells; }
   });
 }
 /** Start fetching the real models early. */
