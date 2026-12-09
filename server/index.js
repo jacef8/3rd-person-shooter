@@ -220,7 +220,8 @@ if (process.send) process.on('message', (m) => {
   else if (m?.t === 'nature') process.send({ t: 'nature', id: m.id, tiles: natureTiles(map, (m.tiles || []).filter((q) => Array.isArray(q) && q.length === 2 && q.every(Number.isInteger)), map.felled) });
 });
 let gmapReady = null;
-if (process.send && !process.env.NO_GMAP) setTimeout(() => gmapFiles().catch((e) => console.warn('Godot map:', e)), 8000).unref();   // ready before anyone asks
+// (Packed only when a Godot client first asks: packing takes the world ~16 s, and done at start-up it
+// froze the game for everyone joining just after an update.)
 function gmapFiles() {
   gmapReady ??= new Promise((resolve, reject) => setImmediate(() => {
     try {

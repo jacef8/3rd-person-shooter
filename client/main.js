@@ -2209,11 +2209,13 @@ function connect(name, world = 1, ticket = null) {
         setTimeout(() => {
           const queued = state.loadingWorld;
           state.loadingWorld = null;
-          handle({ ...m, realData: real });
-          for (const q of queued) handle(q);
+          try { handle({ ...m, realData: real }); } catch (e) { worldFailed(e); return; }
+          // (One message that fails mustn't leave the rest unread or the loading card up.)
+          for (const q of queued) { try { handle(q); } catch (e) { console.error(e); } }
           joinStatus(null);
+          try { sessionStorage.removeItem('dz_buildfail'); } catch { /* private mode */ }
         }, 60);
-      });
+      }).catch(worldFailed);
       return;
     }
     handle(m);
@@ -2221,6 +2223,16 @@ function connect(name, world = 1, ticket = null) {
   };
 }
 const send = (m) => state.ws?.readyState === 1 && state.ws.send(JSON.stringify(m));
+/** The world couldn't be built: say so (and what broke, in the server's log), try once more by
+ *  reloading, and after that go back to the lobby rather than sit on the loading card. */
+function worldFailed(e) {
+  console.error(e);
+  send({ t: 'perf', err: `world build: ${e?.message || e}`.slice(0, 150), at: String(e?.stack || '').split('\n')[1]?.trim().slice(0, 150) || '' });
+  let again = false;
+  try { again = !sessionStorage.getItem('dz_buildfail'); sessionStorage.setItem('dz_buildfail', '1'); } catch { /* private mode */ }
+  joinStatus('Couldn\'t build the world', again ? 'Something went wrong laying out the county. Trying again…' : 'Something went wrong laying out the county. Back to the lobby: press Play to try again.');
+  setTimeout(() => (again ? location.reload() : location.replace('/')), 2500);
+}
 
 function handle(m) {
   switch (m.t) {
