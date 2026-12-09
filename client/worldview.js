@@ -913,7 +913,7 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
     }
     const { trunks, ti, parts, i, x, y, z, h, sx, yaw } = sl;
     if (t.gone) {   // a stump knee-high, and no tree
-      tm.makeScale(Math.max(0.6, sx * 0.05), 0.55, Math.max(0.6, sx * 0.05)).setPosition(x, y + 0.3, z); trunks.setMatrixAt(ti, tm);
+      tm.makeScale(Math.max(0.6, sx * 0.05), 0.55, Math.max(0.6, sx * 0.05)).setPosition(x, y + 0.3, z); trunks.setMatrixAt(ti, tm); trunks.visible = true;
       tm.makeScale(0, 0, 0).setPosition(x, y, z);
     } else {
       tm.makeScale(0, 0, 0).setPosition(x, y, z); trunks.setMatrixAt(ti, tm);
@@ -1193,15 +1193,18 @@ vBlade = position.y;
       for (const t of list) { const [v, sx] = treePick(kit, kind, t.id, t.h, mobile); if (!byBuild.has(v)) byBuild.set(v, []); byBuild.get(v).push([t, sx]); }
       let ti = 0;
       for (const [v, ts] of byBuild) {
-        const mk = (geo, mat, depth) => {
+        const mk = (geo, mat, depth, shadow) => {
           const m = new THREE.InstancedMesh(geo, mat, ts.length);
-          m.castShadow = !mobile; m.receiveShadow = !mobile;
+          m.castShadow = shadow && !mobile; m.receiveShadow = !mobile;
           if (depth) m.customDepthMaterial = depth;
           group.add(m);
           return m;
         };
-        const full = [mk(v.full.wood, kit.barkFor(v)), mk(v.full.leaves, kit.leafMat, kit.leafDepth)];
-        const lite = [mk(v.lite.wood, kit.barkFor(v)), mk(v.lite.leaves, kit.leafMat, kit.leafDepth)];
+        // (Shadows come from the light build, near or far: close by it stays on as an unseen shadow
+        // caster under the full one (layer 1, which only the sun's shadow camera looks at). The full
+        // builds in the shadow pass were most of a frame on a laptop's built-in graphics.)
+        const full = [mk(v.full.wood, kit.barkFor(v), null, false), mk(v.full.leaves, kit.leafMat, kit.leafDepth, false)];
+        const lite = [mk(v.lite.wood, kit.barkFor(v), null, true), mk(v.lite.leaves, kit.leafMat, kit.leafDepth, true)];
         for (const m of [...full, ...lite]) m.userData.noAO = true;   // thin branches in the corner shading only get dark outlines
         treeLod.push({ full, lite });
         ts.forEach(([t, sx], i) => {
@@ -1215,6 +1218,7 @@ vBlade = position.y;
         });
       }
       trunks.castShadow = !mobile;
+      trunks.visible = false;   // (only drawn once a tree here is cut: otherwise every tree's empty stump was drawn, twice a frame)
       group.add(trunks);
     };
     const palms = pre.palms || [], nPalm = palms.length / 5;
@@ -1464,7 +1468,7 @@ vBlade = position.y;
         const d = Math.hypot(Math.max(x0 - px, 0, px - x0 - CHUNK), Math.max(z0 - pz, 0, pz - z0 - CHUNK));
         const near = d < (mobile ? 1 : TREE_FULL), close = d < INSIDE_NEAR, round = d < OUTSIDE_NEAR;   // phones: the full trees only in the chunk you're in
         if (g.userData.near === near && g.userData.close === close && g.userData.round === round) continue;
-        if (g.userData.near !== near && lod) for (const l of lod) { for (const m of l.full) m.visible = near; for (const m of l.lite) m.visible = !near; }
+        if (g.userData.near !== near && lod) for (const l of lod) { for (const m of l.full) m.visible = near; for (const m of l.lite) { if (mobile) m.visible = !near; else m.layers.set(near ? 1 : 0); } }
         if (g.userData.close !== close && ins) for (const m of ins) m.visible = close;
         if (g.userData.round !== round && outs) for (const m of outs) m.visible = round;
         g.userData.near = near; g.userData.close = close; g.userData.round = round;

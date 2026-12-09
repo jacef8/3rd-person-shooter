@@ -47,7 +47,9 @@ export function attachPerson(holder, outfit, opts = {}) {
       m.metalness = 0; m.roughness = Math.max(m.roughness, 0.7);   // no environment map out here: shiny reads as black
       // A little lift (from the texture itself), so dark gear isn't a silhouette with the sun behind it.
       if (m.map) { m.emissiveMap = m.map; m.emissive.setScalar(0.16); }
-      if (opts.dye != null && m.map && !/hair|lash|head/i.test(m.name)) dyeClothes(m, opts.dye);
+      // (Where the clothes are meshes of their own, the body mesh is all skin - face, arms, hands - and
+      // is never dyed: the skin test let pale hands through, and Liza's came out the colour of her shirt.)
+      if (opts.dye != null && m.map && !/hair|lash|head/i.test(m.name) && !/^Ch\d+_Body\d*$/.test(o.name)) dyeClothes(m, opts.dye);
       o.material = m;
       o.castShadow = true;
       o.frustumCulled = true;
@@ -276,9 +278,12 @@ export function handsOnGun(holder, rig, gun, leftTo = null) {
     : gun.localToWorld((gun.userData.fore || gun.userData.grip).clone()).addScaledVector(gdown, 0.04);
   const down = V().set(0, -1, 0);
   const [R, L] = rig.arms;
-  ik2(R.up, R.lo, R.tip, grip, grip.clone().addScaledVector(right, 0.6).addScaledVector(down, 0.8).addScaledVector(fwd, -0.3));
+  // (Elbows: down and out. With a pistol held low in front they go well out to the sides: tucked in,
+  // a slim person's arms sank into her body and she read as having none.)
+  const out = pistol ? 1.1 : 0.6;
+  ik2(R.up, R.lo, R.tip, grip, grip.clone().addScaledVector(right, out).addScaledVector(down, 0.8).addScaledVector(fwd, pistol ? -0.1 : -0.3));
   setWorldQuat(R.wrist, gq.clone().multiply(rig.hands[0]));
-  ik2(L.up, L.lo, L.tip, fore, fore.clone().addScaledVector(right, -0.7).addScaledVector(down, 0.9));
+  ik2(L.up, L.lo, L.tip, fore, fore.clone().addScaledVector(right, -(out + 0.1)).addScaledVector(down, 0.9));
   setWorldQuat(L.wrist, gq.clone().multiply(rig.hands[1]));
 }
 export const CURL = { r: 0, l: 0 };

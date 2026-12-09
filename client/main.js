@@ -72,6 +72,10 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 // Phones and TV boxes (the Shield): light vehicle models, no bloom chain below Ultra, smaller shadow
 // maps. Their graphics chips are short of memory bandwidth, so whole-screen passes cost the most.
 const LOW_POWER = MOBILE || /adreno|mali|tegra|powervr|apple gpu/i.test(GPU_NAME) || /DeadzoneApp/.test(navigator.userAgent);
+// A computer drawing with its built-in graphics (a laptop's Intel or Radeon chip): picked up to Ultra it
+// gets Ultra's views, grass and shadow reach, but not the two things that cost such a chip the most -
+// the corner shading and the 4096 shadow map - so the slowdown guard doesn't have to step in.
+const IGPU = GPU_BUILTIN && !LOW_POWER;
 vehicleDetail(LOW_POWER);
 // Asking the graphics chip whether each new shader compiled makes it finish compiling there and then
 // (a stall every time something new comes into view, worst on phones): only with ?debug.
@@ -124,7 +128,7 @@ function applyGfx(mode = gfxMode) {
   try { localStorage.setItem('dz_gfx', mode); } catch { /* private mode */ }
   const g = GFX[mode];
   sun.castShadow = g.shadows && !perf.noShadows;
-  const shadowMap = LOW_POWER && mode !== 'ultra' ? Math.min(1024, g.shadowMap) : g.shadowMap;
+  const shadowMap = LOW_POWER && mode !== 'ultra' ? Math.min(1024, g.shadowMap) : IGPU ? Math.min(2048, g.shadowMap) : g.shadowMap;
   if (sun.shadow.mapSize.x !== shadowMap) { sun.shadow.mapSize.set(shadowMap, shadowMap); sun.shadow.map?.dispose(); sun.shadow.map = null; }
   const reach = mode === 'ultra' ? 110 : 70;
   Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, far: reach * 3 });
@@ -174,7 +178,7 @@ const perf = { cap: 2, ratioCap: 0, frames: [], at: 0, since: 0 };
 // Where a frame's time goes, by job (for the perf report): each job's total and its worst single run.
 const PT = { s: {}, add(name, t0) { const d = performance.now() - t0, e = this.s[name] ??= [0, 0]; e[0] += d; if (d > e[1]) e[1] = d; return d; } };
 const postQuality = (mode) => {
-  const want = /[?&]nopost\b/.test(location.search) || mode === 'fast' || (LOW_POWER && mode !== 'ultra') ? 0 : mode === 'ultra' && !MOBILE ? 2 : 1;
+  const want = /[?&]nopost\b/.test(location.search) || mode === 'fast' || (LOW_POWER && mode !== 'ultra') ? 0 : mode === 'ultra' && !MOBILE && !IGPU ? 2 : 1;
   return POST_STEPS[Math.min(want, perf.cap)];
 };
 let post = null;
@@ -209,6 +213,7 @@ const sun = new THREE.DirectionalLight(0xfff1dc, 2.0);
 sun.castShadow = true;
 sun.shadow.mapSize.set(MOBILE ? 1024 : 2048, MOBILE ? 1024 : 2048);
 Object.assign(sun.shadow.camera, { left: -70, right: 70, top: 70, bottom: -70, near: 1, far: 220 });
+sun.shadow.camera.layers.enable(1);   // layer 1: shadow-only stand-ins (the light tree builds under the full ones close by)
 sun.shadow.normalBias = 0.35;   // keeps sloped roofs and siding from shadowing themselves in speckles
 scene.add(sun, sun.target);
 
@@ -1524,7 +1529,7 @@ function updateCharacterMesh(g, c, dt) {
     // hands: low and pointed down at the ground ahead when you're just carrying it, pushed out at eye
     // height, arms near straight, when you aim or shoot.
     const pistol = gunObj?.userData.archetype === 'sidearm';
-    if (pistol) u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.06 + 0.02 * u.aimK, -0.2 + 0.36 * u.aimK, 0.3 + 0.22 * u.aimK);
+    if (pistol) u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.06 + 0.02 * u.aimK, -0.2 + 0.36 * u.aimK, 0.36 + 0.16 * u.aimK);   // (low ready a little out from the body, so the forearms show)
     else u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.17 + 0.07 * u.aimK, 0.17 * u.aimK, 0.26 - 0.02 * u.aimK);
     // (Nose down at low ready: a pistol always, and the long gun of somebody in a camp who has no quarrel with you.)
     u.gunTilt = pistol ? 0.55 * (1 - u.aimK) : c.kind === 'local' && c.mood !== 2 ? 0.62 * (1 - u.aimK) : 0;
