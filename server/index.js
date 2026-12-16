@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { packMap, natureTiles } from './gmap.js';
+import { initNav, navTick, route as navRoute, navStats, navDirty } from './nav.js';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
@@ -378,6 +379,7 @@ function indexStruct(s, add) {
   const k = sKey(s.x, s.z);
   if (add) { if (!structCells.has(k)) structCells.set(k, new Set()); structCells.get(k).add(s.id); structs.set(s.id, s); }
   else { structCells.get(k)?.delete(s.id); structs.delete(s.id); }
+  navDirty(s.x, s.z, 6);   // the ways round it change
 }
 for (const s of db.structures) indexStruct(s, true);
 function structsNear(x, z, r) {
@@ -1712,6 +1714,31 @@ function tickLocals(now) {
   }
 }
 /** One step for one of a camp's people (false: something was in the way). */
+/**
+ * Which way to head for (gx, gz) going round walls, through doorways and past whatever stands in the
+ * way (server/nav.js): [dx, dz] to the next corner, or null where there's no mesh yet or no way
+ * through (then the caller walks straight at it, as before). The route is kept a couple of seconds and
+ * worked out again when the goal moves or it runs out.
+ */
+function navWay(b, gx, gz, now) {
+  if (!NAV_ON) return null;
+  let n = b.nav;
+  if (!n || now > n.until || Math.hypot(n.gx - gx, n.gz - gz) > 1.5) {
+    const pts = navRoute(b.x, gy(b), b.z, gx, gz, terrain.height(gx, gz), now);
+    b.nav = n = { gx, gz, pts, i: 0, until: now + (pts ? 2500 : 600) };
+  }
+  if (!n.pts) return null;
+  while (n.i < n.pts.length - 1 && Math.hypot(n.pts[n.i][0] - b.x, n.pts[n.i][1] - b.z) < 0.6) n.i++;
+  const dx = n.pts[n.i][0] - b.x, dz = n.pts[n.i][1] - b.z;
+  return Math.hypot(dx, dz) < 0.05 ? null : [dx, dz];
+}
+/** Steer (mx, mz), a heading toward (gx, gz), along the route there instead; same strength. */
+function navSteer(b, mx, mz, gx, gz, now) {
+  const w = Math.hypot(gx - b.x, gz - b.z) > 1.5 && navWay(b, gx, gz, now);
+  if (!w) return [mx, mz];
+  const m = Math.hypot(mx, mz), l = Math.hypot(w[0], w[1]);
+  return [w[0] / l * m, w[1] / l * m];
+}
 function localStep(b, mx, mz, speed, dt) {
   const ml = Math.hypot(mx, mz);
   if (ml < 1e-6) return true;
@@ -1727,8 +1754,10 @@ function localStep(b, mx, mz, speed, dt) {
  * either (false: stopped this step).
  */
 function stepRound(b, dx, dz, speed, dt, now, radius = PLAYER_RADIUS) {
-  const d = Math.hypot(dx, dz);
+  let d = Math.hypot(dx, dz);
   if (d < 1e-6) return true;
+  const way = d > 1.5 && navWay(b, b.x + dx, b.z + dz, now);
+  if (way) { dx = way[0]; dz = way[1]; d = Math.hypot(dx, dz); }
   let ux = dx / d, uz = dz / d;
   const going = (b.roundUntil || 0) > now;
   if (going) { const k = b.roundSide || 1, sx = ux * 0.3 + uz * k, sz = uz * 0.3 - ux * k, l = Math.hypot(sx, sz); ux = sx / l; uz = sz / l; }
@@ -1737,6 +1766,7 @@ function stepRound(b, dx, dz, speed, dt, now, radius = PLAYER_RADIUS) {
   const moved = Math.hypot(np.x - b.x, np.z - b.z);
   walked(b, np);
   if (moved >= step * 0.35) return true;
+  if (b.nav) b.nav.until = 0;   // stuck on the route: work it out again next step
   b.roundSide = going ? -(b.roundSide || 1) : b.roundSide || (b.serial % 2 ? 1 : -1);
   b.roundUntil = now + 900;
   return false;
@@ -3082,8 +3112,9 @@ function updateDog(b, dt, now) {
     if (!b.wander || Math.hypot(b.wander.x - b.x, b.wander.z - b.z) < 1 || Math.random() < 0.01) b.wander = { x: st.x + (Math.random() - 0.5) * 24, z: st.z + (Math.random() - 0.5) * 24 };
     gx = b.wander.x; gz = b.wander.z; speed = 2;
   }
-  const dx = gx - b.x, dz = gz - b.z, d = Math.hypot(dx, dz);
+  let dx = gx - b.x, dz = gz - b.z, d = Math.hypot(dx, dz);
   if (d < 1.2) return;
+  [dx, dz] = navSteer(b, dx, dz, gx, gz, now); d = Math.hypot(dx, dz);
   const step = speed * dt;
   const np = moveWithCollision(b.x, b.z, dx / d * step, dz / d * step, 0.4, solidsNear(b.x, b.z, step + 2), terrain);
   walked(b, np); b.yaw = Math.atan2(dx, dz);
@@ -4502,8 +4533,8 @@ function updateAnimal(b, dt, alive) {
     let prey = null, pd = aggro;
     for (const p of alive) { const d = Math.hypot(p.x - b.x, p.z - b.z); if (d < pd && !p.downed) { pd = d; prey = p; } }
     if (prey) {
-      const dx = prey.x - b.x, dz = prey.z - b.z, step = a.speed * dt;
-      const np = moveWithCollision(b.x, b.z, dx / pd * step, dz / pd * step, 0.6, solidsNear(b.x, b.z, step + 2), terrain);
+      const [dx, dz] = navSteer(b, prey.x - b.x, prey.z - b.z, prey.x, prey.z, Date.now()), step = a.speed * dt, sl = Math.hypot(dx, dz) || 1;
+      const np = moveWithCollision(b.x, b.z, dx / sl * step, dz / sl * step, 0.6, solidsNear(b.x, b.z, step + 2), terrain);
       walked(b, np); b.yaw = Math.atan2(dx, dz);
       if (pd < 2.2 && Date.now() >= (b.nextBite || 0)) { b.nextBite = Date.now() + 1000; applyDamage(prey, a.bite || EV.hoghunt.boarBite, b, false); }
       b.hunting = true;
@@ -4649,21 +4680,21 @@ function updateBots(dt, now) {
       // Lost sight (or only heard it): go to where they were last, at a run.
       const dx = b.aggro.x - b.x, dz = b.aggro.z - b.z, d = Math.hypot(dx, dz);
       b.crouch = false;
-      if (d > 2) { b.yaw = Math.atan2(dx, dz); mx = dx / d; mz = dz / d; speed = BOT_AI.runSpeed; }
+      if (d > 2) { [mx, mz] = navSteer(b, dx / d, dz / d, b.aggro.x, b.aggro.z, now); b.yaw = Math.atan2(mx, mz); speed = BOT_AI.runSpeed; }
       else b.aggro.until = Math.min(b.aggro.until, now + 3000);   // nobody here: look about a moment, then give up
     } else if (b.patrol) {
       // On patrol: walk to the spot, rifle up; once there it's their new ground.
       const dx = b.patrol.x - b.x, dz = b.patrol.z - b.z, d = Math.hypot(dx, dz);
       if (d < 3) { b.homeX = b.patrol.x; b.homeZ = b.patrol.z; b.patrol = null; }
-      else { b.yaw = Math.atan2(dx, dz); mx = dx / d; mz = dz / d; speed = BOT_AI.walkSpeed; }
+      else { [mx, mz] = navSteer(b, dx / d, dz / d, b.patrol.x, b.patrol.z, now); b.yaw = Math.atan2(mx, mz); speed = BOT_AI.walkSpeed; }
       b.crouch = false;
     } else {
       const leash = b.site ? 26 : b.kind === 'ambient' ? 30 : b.kind === 'guard' ? HZ.guardLeash : 12;
       if (!b.wander || Math.hypot(b.wander.x - b.x, b.wander.z - b.z) < 1 || Math.random() < 0.003) {
         b.wander = { x: b.homeX + (Math.random() - 0.5) * leash, z: b.homeZ + (Math.random() - 0.5) * leash };
       }
-      b.yaw = Math.atan2(b.wander.x - b.x, b.wander.z - b.z);
-      mx = Math.sin(b.yaw) * 0.45; mz = Math.cos(b.yaw) * 0.45;
+      [mx, mz] = navSteer(b, Math.sin(Math.atan2(b.wander.x - b.x, b.wander.z - b.z)) * 0.45, Math.cos(Math.atan2(b.wander.x - b.x, b.wander.z - b.z)) * 0.45, b.wander.x, b.wander.z, now);
+      b.yaw = Math.atan2(mx, mz);
       b.crouch = false;
     }
     const ml = Math.hypot(mx, mz);
@@ -6618,7 +6649,7 @@ const handler = (req, res) => {
   if (url === '/status') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     const avg = tickMs.length ? tickMs.reduce((a, b) => a + b, 0) / tickMs.length : 0;
-    return res.end(JSON.stringify({ world: WORLD_ID, name: WORLD_NAME, online: players.size, names: [...players.values()].map((p) => p.name), tickMs: +avg.toFixed(2), tickMaxMs: +Math.max(0, ...tickMs).toFixed(2), budgetMs: 1000 / TICK_HZ }));
+    return res.end(JSON.stringify({ world: WORLD_ID, name: WORLD_NAME, online: players.size, names: [...players.values()].map((p) => p.name), tickMs: +avg.toFixed(2), tickMaxMs: +Math.max(0, ...tickMs).toFixed(2), budgetMs: 1000 / TICK_HZ, nav: NAV_ON ? { tiles: navStats.built, routes: navStats.routes, misses: navStats.misses, tileMs: +(navStats.buildMs / Math.max(1, navStats.built)).toFixed(1) } : null }));
   }
   if (serveStatic(req, res, url, STATIC)) return;
   res.writeHead(404); res.end('Not found');
@@ -6892,6 +6923,8 @@ function structRaidView(r, st) {
 }
 
 let tick = 0;
+// Ways round things for the people the server moves (server/nav.js). NAV=0 turns it off.
+const NAV_ON = process.env.NAV !== '0' && await initNav(terrain, solidsNear, map.half + 64);
 const tickMs = [];   // how long each tick took (for /status and load tests)
 const loop = setInterval(() => {
   // One bad frame (a broken record, a bad value) must not take the whole world down: log it and carry on.
@@ -6912,6 +6945,7 @@ function worldTick() {
     if (p.hop.alt <= 0 || p.dead || p.downed || p.boat || p.air) p.hop = null;
   }
   updateBots(dt, now);
+  if (NAV_ON) navTick();
   tickHacks(now);
   if (tick % 5 === 0) { tickExtractions(now); tickTaxis(now); tickDowned(now); tickHotZone(now); tickAnnex(now); tickSites(now); tickLocals(now); tickRides(now); }
   tickStuns(now);
