@@ -523,11 +523,14 @@ export function pushHouseDetail(buf, glass, r, roofColor, litGlass = glass, roof
  * the corners, and on some houses a brick chimney through the roof. Same pieces as roofPiece works out.
  */
 const GUTTER = [0.86, 0.86, 0.84], CHIMNEY_CAP = [0.55, 0.54, 0.52];
-export function pushRoofTrim(B, r, roof) {
+export function pushRoofTrim(B, r, roof, wall = null) {
   const rects = r.rects || [[r.minX, r.minZ, r.maxX, r.maxZ]];
   const turned = !!r.rects, ca = turned ? Math.cos(r.ang) : 1, sa = turned ? Math.sin(r.ang) : 0, ox = turned ? r.cx : 0, oz = turned ? r.cz : 0;
-  const cd = r.real ? condOf(r) : 0, trim = weathered(TRIM, cd), gutter = weathered(GUTTER, cd), cap = roof.map((v) => v * 0.72);
-  const seed = hash(r.look ?? r.bldg ?? 7), fy = r.pad ?? r.floor ?? 0, y = r.top, o = 0.4;
+  // A metal barn or warehouse (roofPiece's `low` one for a warehouse): its trim is bent sheet, the colour
+  // of the roof (white on a red barn), open eaves with no soffit, and gutters only on a warehouse.
+  const metal = r.type === 'barn' || r.type === 'warehouse', low = r.type === 'warehouse', red = metal && wall && wall[0] > wall[2] * 1.45;
+  const cd = r.real ? condOf(r) : 0, trim = metal ? (red ? weathered(TRIM, cd) : roof.map((v) => v * 0.82)) : weathered(TRIM, cd), gutter = metal ? trim : weathered(GUTTER, cd), cap = roof.map((v) => v * (metal ? 0.86 : 0.72));
+  const seed = hash(r.look ?? r.bldg ?? 7), fy = r.pad ?? r.floor ?? 0, y = r.top, o = low ? 0.5 : 0.4, gutters = !metal || low;
   const W = ([x, yy, z]) => [ox + x * ca - z * sa, yy, oz + x * sa + z * ca];
   // Points given as [along the ridge, up, across it] in a piece's own axes; `X`: the ridge runs along x.
   const beam = (X, a, b, w, h, c) => pushBeam(B.plain, W(X ? a : [a[2], a[1], a[0]]), W(X ? b : [b[2], b[1], b[0]]), w, h, c);
@@ -536,14 +539,15 @@ export function pushRoofTrim(B, r, roof) {
     const X = maxX - minX >= maxZ - minZ;
     // In the piece's own axes: `l` along the ridge, `c` across it.
     const [l0, l1, c0, c1] = X ? [minX, maxX, minZ, maxZ] : [minZ, maxZ, minX, maxX];
-    const L0 = l0 - o, L1 = l1 + o, C0 = c0 - o, C1 = c1 + o, cm = (C0 + C1) / 2, span = C1 - C0, rh = Math.min(3.2, span * 0.38);
+    const L0 = l0 - o, L1 = l1 + o, C0 = c0 - o, C1 = c1 + o, cm = (C0 + C1) / 2, span = C1 - C0, rh = low ? Math.min(2.2, span * 0.1) : Math.min(3.2, span * 0.38);
+    const fh = metal ? 0.16 : 0.24;   // (sheet-metal trim is narrower than a fascia board)
     for (const [C, c, s] of [[C0, c0, -1], [C1, c1, 1]]) {
-      beam(X, [L0, y - 0.08, C + s * 0.02], [L1, y - 0.08, C + s * 0.02], 0.05, 0.24, trim);              // fascia
-      beam(X, [L0, y - 0.19, (C + c) / 2], [L1, y - 0.19, (C + c) / 2], o, 0.03, trim);                    // soffit
-      beam(X, [L0 + 0.05, y - 0.15, C + s * 0.1], [L1 - 0.05, y - 0.15, C + s * 0.1], 0.13, 0.11, gutter); // gutter
-      for (const [L, k] of [[L0, 1], [L1, -1]]) beam(X, [L, y - 0.06, C], [L, y + rh - 0.06, cm], 0.07, 0.24, trim);   // rake boards, up the gable
+      beam(X, [L0, y - 0.04 - fh / 3, C + s * 0.02], [L1, y - 0.04 - fh / 3, C + s * 0.02], 0.05, fh, trim);   // fascia
+      if (!metal) beam(X, [L0, y - 0.19, (C + c) / 2], [L1, y - 0.19, (C + c) / 2], o, 0.03, trim);           // soffit
+      if (gutters) beam(X, [L0 + 0.05, y - 0.15, C + s * 0.1], [L1 - 0.05, y - 0.15, C + s * 0.1], 0.13, 0.11, gutter); // gutter
+      for (const [L, k] of [[L0, 1], [L1, -1]]) beam(X, [L, y - 0.06, C], [L, y + rh - 0.06, cm], 0.07, fh, trim);   // rake boards, up the gable
       // A downspout off each end of the gutter, back to the wall and down it, where it isn't against another piece.
-      for (const [l, k] of [[l0 + 0.25, 1], [l1 - 0.25, -1]]) {
+      if (gutters) for (const [l, k] of [[l0 + 0.25, 1], [l1 - 0.25, -1]]) {
         if ((seed >> (i + (s > 0 ? 2 : 0) + (k > 0 ? 1 : 0))) % 2 && rects.length === 1) continue;   // (on two or three corners of a plain house, not all four)
         const lx = X ? l : c, lz = X ? c : l;
         if (inOther(i, lx + (X ? 0 : s * 0.3), lz + (X ? s * 0.3 : 0))) continue;
@@ -553,9 +557,9 @@ export function pushRoofTrim(B, r, roof) {
         beam(X, [l, fy + 0.25, wallC], [l, fy + 0.06, wallC + s * 0.25], 0.08, 0.08, gutter);
       }
     }
-    beam(X, [L0, y + rh + 0.02, cm], [L1, y + rh + 0.02, cm], 0.3, 0.07, cap);   // ridge cap
+    beam(X, [L0, y + rh + 0.02, cm], [L1, y + rh + 0.02, cm], metal ? 0.42 : 0.3, 0.07, cap);   // ridge cap
     // A brick chimney on some houses: up through one slope, near a gable end.
-    if (i === 0 && seed % 5 < 2 && l1 - l0 > 6) {
+    if (!metal && i === 0 && seed % 5 < 2 && l1 - l0 > 6) {
       const at = (seed >> 4) % 2 ? l0 + 1.3 : l1 - 1.3, cc = cm + (span / 2) * 0.35 * ((seed >> 5) % 2 ? 1 : -1), top = y + rh + 0.75;
       const [cx, cz] = X ? [at, cc] : [cc, at], w = W([cx, 0, cz]);
       const box = { ang: r.ang || 0, ca, sa, cx: w[0], cz: w[2], hw: 0.42, hd: 0.36, y0: y - 0.3, h: top - (y - 0.3) };
@@ -745,7 +749,7 @@ export function buildChunkBuffers({ boxes, bldgs, homes = [], ownHouse = null })
   for (const r of bldgs) {
     const wall = wallColor(r), roof = roofColor(r);
     if (r.roof) pushRoof(r.type === 'barn' ? B.roof : B.shingles, r, roof, wall);
-    if (r.roof && (r.type === 'home' || r.type === 'farmhouse')) pushRoofTrim(B, r, roof);
+    if (r.roof && (r.type === 'home' || r.type === 'farmhouse' || r.type === 'barn') || r.type === 'warehouse') pushRoofTrim(B, r, roof, wall);
     if (r.type === 'home') pushHouseDetail(B.plain, B.panes, r, roof.map((v) => v * 0.8), B.litpanes, B.shingles);
     else if (r.type === 'warehouse') pushRoof(B.roof, r, roof, wall, true);
     else if ((r.type === 'building' || r.type === 'civic') && !r.roof) pushFlatRoof(B.plain, r, wall, B[paint({ type: r.type, bldg: r.bldg, look: r.look, real: r.real, id: r.bldg })[1]] || B.plain);   // (a hall under a pitched roof has eaves, not a parapet: the same as it is drawn from far off)

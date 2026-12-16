@@ -525,6 +525,18 @@ export function pushOutside(B, r, wall = null) {
   }
   if (t === 'warehouse') {
     // ---- a warehouse: roll-up doors (shut) along its long walls, lights high on the walls, the notices by the way in
+    // Two-tone sheeting: a darker band of the same ribbed metal round the foot (round each doorway, not
+    // across it; a roll-up door covers it) and bent trim up each corner.
+    const dark = paint.map((v) => v * 0.72), wy = fy + 1.05;
+    for (const q of runs) {
+      let spans = [[q.a, q.b]];
+      for (const [du] of doorsOn(q)) spans = spans.flatMap(([a, b]) => (du + 0.95 <= a || du - 0.95 >= b ? [[a, b]] : [[a, du - 0.95], [du + 0.95, b]].filter(([p, e]) => e - p > 0.2)));
+      for (const [a, b] of spans) {
+        tbox(B.liner, q, (a + b) / 2, 0.02, fy - 0.45, wy - fy + 0.45, b - a, 0.04, dark, 4);   // (the liner: the metal wall's shader keeps a colour's hue and not how dark it is)
+        box(B.plain, q, (a + b) / 2, 0.045, wy - 0.03, 0.07, b - a, 0.05, dark.map((v) => v * 0.85));   // the flashing along its top
+      }
+      for (const u of [q.a + 0.08, q.b - 0.08]) box(B.plain, q, u, 0.05, fy - 0.45, r.top - fy + 0.45, 0.16, 0.06, dark);
+    }
     const long = runs.filter((q) => q.len > 7).sort((a, b) => b.len - a.len).slice(0, 3), dh = Math.min(3.3, wallTop - fy - 0.7);
     if (dh > 2.4) for (let k = 0; k < 2; k++) {
       const at = room(long, 4.2, fy - 0.5, fy + dh + 0.5, 4);
