@@ -20,6 +20,7 @@ import { createEnvironment, worldClock, clockLabel, LOOK } from '/daynight.js';
 import { installRoomLight, roomShape, setRoom } from '/roomlight.js';
 import { styleOf as roomStyle } from '/interior.js';
 import { createPost, gradeGLSL, GRADE } from '/post.js';
+import { startFx, playFx, drawFx } from '/fx.js';
 import { OUTFITS as LOOK_OUTFITS, DYES, cleanLook } from '/shared/looks.js';
 import { Sky as EnvSky } from '/addons/objects/Sky.js';
 import { attachPerson, animatePerson, handsOnGun, handsOnBars, pumpArms, chestAt, hangFrom, preloadPeople, flinch } from '/people.js';
@@ -203,6 +204,7 @@ function drawWorld() {
   }
   if (LOW_POWER) renderer.shadowMap.needsUpdate = shadowTick++ % 3 === 0;
   renderer.render(scene, camera);
+  drawFx(renderer, camera);   // particle effects (client/fx.js), into the same buffer, hidden by what's in front
 }
 const hemi = new THREE.HemisphereLight(0xdfe8f0, 0x3a3530, 0.85);
 scene.add(hemi);
@@ -1323,6 +1325,9 @@ function shotFx(g, archetype, sup = 0) {
       scene.add(bb); gunFx.flashes.push({ obj: bb, life: 0.09 });
     }
     muzzleLight.position.copy(mz); muzzleLight.intensity = 5 * size;
+    // A wisp of smoke off the muzzle (not every round of a long burst).
+    const now = performance.now();
+    if (a !== 'launcher' && now - (g.userData.smokeAt || 0) > 220) { g.userData.smokeAt = now; playFx('muzzle_smoke', mz.x, mz.y, mz.z); }
   }
   g.userData.kick = 1; g.userData.firedAt = performance.now();
   if (a === 'launcher' || !gun.userData.eject) return;
@@ -1781,7 +1786,13 @@ function addTracer(o, p, hit) {
   // Where it landed: red on a person or animal; dust and a bullet hole on anything else.
   if (!hit) return;   // into the sky: nothing to land on
   const body = hit === 2;
+  // Dust and grit off the ground, sparks and chips off anything hard (sprayed back toward the gun), a
+  // dark mist off somebody (client/fx.js); the plain puff until the effects are loaded.
+  const g = ground(b.x, b.z), wet = g < 0.05 && b.y < 0.3;
+  const fxName = body ? 'impact_body' : b.y - g < 0.3 ? (wet ? null : 'impact_dirt') : 'impact_hard';
+  const played = fxName && playFx(fxName, b.x, b.y, b.z, fxName === 'impact_hard' ? { up: [a.x - b.x, a.y - b.y, a.z - b.z] } : {});
   const puff = new THREE.Mesh(PUFF_GEO, body ? HIT_MAT : PUFF_MAT);
+  if (played) puff.visible = false;
   puff.scale.setScalar(body ? 0.09 : 0.16);
   puff.position.copy(b);
   scene.add(puff);
@@ -2241,12 +2252,13 @@ function connect(name, world = 1, ticket = null) {
           for (const q of queued) { try { handle(q); } catch (e) { console.error(e); } }
           joinStatus(null);
           try { sessionStorage.removeItem('dz_buildfail'); } catch { /* private mode */ }
+          setTimeout(() => startFx(renderer.getContext()), 1500);   // the effects runtime, once the world is up
         }, 60);
       }).catch(worldFailed);
       return;
     }
     handle(m);
-    if (m.t === 'welcome') joinStatus(null);
+    if (m.t === 'welcome') { joinStatus(null); setTimeout(() => startFx(renderer.getContext()), 1500); }
   };
 }
 const send = (m) => state.ws?.readyState === 1 && state.ws.send(JSON.stringify(m));
@@ -6220,6 +6232,8 @@ function boomFx(x, y, z, r = 6) {
     m.userData = { dx: R(r * 0.18), dy: Math.random() * r * 0.15, dz: R(r * 0.18), s: r * (0.35 + Math.random() * 0.3), spin: R(1.5), delay: i * 0.012 };
     return m;
   });
+  // With the effects loaded (client/fx.js), the flash, the fireball and a burst of sparks are theirs.
+  if (playFx('explosion', x, base, z, { scale: r / 6 })) { flash.visible = burst.visible = false; for (const m of fire) m.visible = false; }
   // Dirt clods thrown up (sprites of chunks), falling back under gravity.
   const dirt = Array.from({ length: 12 }, () => {
     const m = sprite('dirt', 0x4a3d2c, 1);

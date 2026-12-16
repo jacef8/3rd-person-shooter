@@ -9,3 +9,5 @@ android/app/build/
 android/local.properties
 godot/.godot/
 godot/build/
+tools/fx/bin/
+tools/fx/obj/

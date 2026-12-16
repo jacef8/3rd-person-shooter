@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Builds client/fx/*.efk. Needs the .NET 8 SDK and Effekseer's editor library (MIT):
+      git clone https://github.com/effekseer/Effekseer  (Dev/Editor/EffekseerCore; set its TargetFramework to net8.0)
+      dotnet build -c Release -p:Platform=x64 -p:EffekseerCore=<that clone>/Dev/Editor/EffekseerCore/EffekseerCore.csproj
+      dotnet bin/x64/Release/net8.0/fx.dll client/fx client/textures/fx     (from the repo root)
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Platforms>x64</Platforms>
+    <Nullable>disable</Nullable>
+    <EffekseerCore Condition="'$(EffekseerCore)' == ''">../../../effekseer/Effekseer/Dev/Editor/EffekseerCore/EffekseerCore.csproj</EffekseerCore>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(EffekseerCore)" />
+  </ItemGroup>
+</Project>
