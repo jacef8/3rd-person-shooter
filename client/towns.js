@@ -499,6 +499,7 @@ export function createTownDressing(scene, map, rows, ground, realHydrants = null
     grp.userData.cars = carList;
     grp.userData.details = details;
     scene.add(grp);
+    grp.updateMatrixWorld(true); grp.matrixWorldAutoUpdate = false;   // (built once and never moved: its thousands of parts aren't placed again every frame)
     onPaved?.();
     return grp;
   }

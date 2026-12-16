@@ -213,6 +213,7 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
   const artMat = new THREE.MeshStandardMaterial({ map: artSheet(mobile ? 128 : 256, roomAniso), vertexColors: true, roughness: 0.8, alphaTest: 0.5 });
   const glowMat = new THREE.MeshBasicMaterial({ vertexColors: true });
   const skyGlassMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+  const MOBILE_3D = 60;   // phones and the TV box: 3D trees in chunks within this many metres, pictures of trees further out
   const INSIDE_NEAR = mobile ? 40 : 64;   // room detail (furniture, pictures, lamps) is drawn in chunks this near, in metres
   // Window glass with a lamp on behind it: the same dark glass by day, lit from within after dark.
   const litPaneMat = new THREE.MeshStandardMaterial({ color: GLASS, roughness: 0.08, metalness: 1, envMapIntensity: 0, emissive: new THREE.Color(1, 0.74, 0.42), emissiveIntensity: 0 });
@@ -843,7 +844,7 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
         c.near.add(im); c.far.add(im.clone());
       }
       c.parts = null;
-      scene.add(c.near); far.add(c.far);
+      scene.add(c.near); far.add(c.far); freeze(c.near); freeze(c.far);
       bridgeCells.push(c);
     }
   }
@@ -854,6 +855,8 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
 
   // Each drawn tree's place in its chunk's instanced meshes, so one can be cut to a stump (or regrow) in place.
   const treeSlots = new WeakMap(), tm = new THREE.Matrix4();
+  /** A group that never moves: its place in the world worked out once, not every frame for each of its parts (thousands in a town). */
+  function freeze(g) { g.updateMatrixWorld(true); g.matrixWorldAutoUpdate = false; }
   // Brush: saw palmetto, the fan-leaved scrub under the pines all over North Florida. One clump of
   // leaves, each a stalk with a round fan at its end, folded a little down its middle as the real ones
   // are (the fan's picture is on the plant sheet: tools/build_plants.py). Made once; every bush in a
@@ -921,6 +924,7 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
     }
     for (const m of parts) { m.setMatrixAt(i, tm); m.instanceMatrix.needsUpdate = true; }
     trunks.instanceMatrix.needsUpdate = true;
+    if (sl.card) { const [cards, ci, at] = sl.card; cards.setMatrixAt(ci, t.gone ? tm.makeScale(0, 0, 0) : at); cards.instanceMatrix.needsUpdate = true; }
   }
   // ---------------------------------------------------------------- grass around you
   // Tufts of grass (four kinds on one sheet, drawn by tools/build_plants.py), two crossed pictures each,
@@ -1185,7 +1189,7 @@ vBlade = position.y;
     group.userData.inside = inside; group.userData.outside = outside;
     // The trees: real 3D ones, batched by which build each uses. Every build has a full version (shown
     // when the chunk is near) and a light one (further off); the stump mesh only shows once one is cut.
-    const treeLod = [];
+    const treeLod = [], treeCards = [];
     const forest = (list, kind) => {
       if (!list.length) return;
       const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, list.length);
@@ -1203,19 +1207,28 @@ vBlade = position.y;
         // (Shadows come from the light build, near or far: close by it stays on as an unseen shadow
         // caster under the full one (layer 1, which only the sun's shadow camera looks at). The full
         // builds in the shadow pass were most of a frame on a laptop's built-in graphics.)
-        const full = [mk(v.full.wood, kit.barkFor(v), null, false), mk(v.full.leaves, kit.leafMat, kit.leafDepth, false)];
+        const full = mobile ? [] : [mk(v.full.wood, kit.barkFor(v), null, false), mk(v.full.leaves, kit.leafMat, kit.leafDepth, false)];   // (phones: never shown, so never built)
         const lite = [mk(v.lite.wood, kit.barkFor(v), null, true), mk(v.lite.leaves, kit.leafMat, kit.leafDepth, true)];
         for (const m of [...full, ...lite]) m.userData.noAO = true;   // thin branches in the corner shading only get dark outlines
         treeLod.push({ full, lite });
         ts.forEach(([t, sx], i) => {
           const k = 0.86 + ((t.id * 13) % 9) * 0.035;   // each tree a slightly different green and bark
           tint.setRGB(k, k, k * (0.96 + ((t.id * 7) % 5) * 0.02));
-          for (const m of [full[1], lite[1]]) m.setColorAt(i, tint);
-          for (const m of [full[0], lite[0]]) m.setColorAt(i, tint.setRGB(k, k, k));
+          for (const m of [full[1], lite[1]]) m?.setColorAt(i, tint);
+          for (const m of [full[0], lite[0]]) m?.setColorAt(i, tint.setRGB(k, k, k));
           const x = (t.minX + t.maxX) / 2, z = (t.minZ + t.maxZ) / 2;
           treeSlots.set(t, { trunks, ti: ti++, parts: [...full, ...lite], i, x, y: t.y0 || 0, z, h: t.h, sx, yaw: (t.id * 2.399) % (Math.PI * 2) });
           setTreeMatrix(t);
         });
+      }
+      // Phones and the TV box: past MOBILE_3D the chunk's trees are the far view's tree pictures (two
+      // crossed cards each) instead of 3D ones; the 3D woods were most of what a phone drew a frame.
+      if (mobile) {
+        const far0 = list.map((t) => ({ kind, id: t.id, h: t.h })), cards = photoTrees(far0, photoFarMat);
+        list.forEach((t, i) => { const f = far0[i]; cardMatrix(tm, (t.minX + t.maxX) / 2, t.y0 - 0.15, (t.minZ + t.maxZ) / 2, f.cardW, f.cardH, f.cardYaw); cards.setMatrixAt(i, tm); treeSlots.get(t).card = [cards, i, tm.clone()]; if (t.gone) setTreeMatrix(t); });
+        cards.visible = false; cards.userData.noAO = true;
+        cards.computeBoundingSphere();
+        group.add(cards); treeCards.push(cards);
       }
       trunks.castShadow = !mobile;
       trunks.visible = false;   // (only drawn once a tree here is cut: otherwise every tree's empty stump was drawn, twice a frame)
@@ -1250,7 +1263,7 @@ vBlade = position.y;
     }
     forest(trees, 'tree');
     forest(pines, 'pine');
-    group.userData.treeLod = treeLod; group.userData.at = [x0, z0];
+    group.userData.treeLod = treeLod; group.userData.treeCards = treeCards; group.userData.at = [x0, z0];
     // Abandoned cars by the road, and the RVs, buses, box trucks and houseboats people live in.
     for (const b of rigs) {
       const w = b.maxX - b.minX, d = b.maxZ - b.minZ, alongX = w > d, len = Math.max(w, d), wid = Math.min(w, d);
@@ -1275,6 +1288,7 @@ vBlade = position.y;
       group.add(m);
     }
     scene.add(group);
+    freeze(group);
     return group;
   }
 
@@ -1327,6 +1341,7 @@ vBlade = position.y;
       group.add(cards);
     }
     far.add(group);
+    freeze(group);
     return group;
   }
 
@@ -1466,9 +1481,14 @@ vBlade = position.y;
         const [x0, z0] = g.userData.at || [0, 0], lod = g.userData.treeLod, ins = g.userData.inside, outs = g.userData.outside;
         if (!lod?.length && !ins?.length && !outs?.length) continue;
         const d = Math.hypot(Math.max(x0 - px, 0, px - x0 - CHUNK), Math.max(z0 - pz, 0, pz - z0 - CHUNK));
-        const near = d < (mobile ? 1 : TREE_FULL), close = d < INSIDE_NEAR, round = d < OUTSIDE_NEAR;   // phones: the full trees only in the chunk you're in
-        if (g.userData.near === near && g.userData.close === close && g.userData.round === round) continue;
-        if (g.userData.near !== near && lod) for (const l of lod) { for (const m of l.full) m.visible = near; for (const m of l.lite) { if (mobile) m.visible = !near; else m.layers.set(near ? 1 : 0); } }
+        const near = !mobile && d < TREE_FULL, close = d < INSIDE_NEAR, round = d < OUTSIDE_NEAR;   // (phones and the TV box: the light build even close by)
+        const solid = !mobile || d < MOBILE_3D;   // (phones: 3D trees this near, pictures of trees past it)
+        if (g.userData.near === near && g.userData.solid === solid && g.userData.close === close && g.userData.round === round) continue;
+        if ((g.userData.near !== near || g.userData.solid !== solid) && lod) {
+          for (const l of lod) { for (const m of l.full) m.visible = near; for (const m of l.lite) { if (mobile) m.visible = !near && solid; else m.layers.set(near ? 1 : 0); } }
+          for (const m of g.userData.treeCards || []) m.visible = !solid;
+        }
+        g.userData.solid = solid;
         if (g.userData.close !== close && ins) for (const m of ins) m.visible = close;
         if (g.userData.round !== round && outs) for (const m of outs) m.visible = round;
         g.userData.near = near; g.userData.close = close; g.userData.round = round;
