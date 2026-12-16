@@ -1021,6 +1021,18 @@ vBlade = position.y;
       }
       for (let x = Math.floor(b.minX) - cx + GRASS_FAR; x <= Math.ceil(b.maxX) - cx + GRASS_FAR; x++) for (let z = Math.floor(b.minZ) - cz + GRASS_FAR; z <= Math.ceil(b.maxZ) - cz + GRASS_FAR; z++) if (x >= 0 && z >= 0 && x < N && z < N) blocked[z * N + x] = 1;
     }
+    // (Nor under a house's porch or the step at a door: chunkgeo.js pushHouseDetail, the porch at its first door.)
+    for (const r of map.buildings || []) {
+      if (!r.doors || r.maxX < cx - GRASS_FAR - 4 || r.minX > cx + GRASS_FAR + 4 || r.maxZ < cz - GRASS_FAR - 4 || r.minZ > cz + GRASS_FAR + 4) continue;
+      r.doors.forEach((d, k) => {
+        if (!d.out) return;
+        const porch = k === 0 && r.type === 'home', deep = porch ? 2.9 : 1.6, wide = porch ? 2.4 : 1.2, [nx, nz] = d.out;
+        for (let t = 0; t <= deep; t += 0.5) for (let w = -wide; w <= wide; w += 0.5) {
+          const i = Math.floor(d.x + nx * t - nz * w) - cx + GRASS_FAR, j = Math.floor(d.z + nz * t + nx * w) - cz + GRASS_FAR;
+          if (i >= 0 && j >= 0 && i < N && j < N) blocked[j * N + i] = 1;
+        }
+      });
+    }
     // (Nor in a camp's yard: trodden bare out to its shelters, ragged at the edge.)
     for (const c of map.locals || []) {
       if (Math.abs(c.x - cx) > GRASS_FAR + 16 || Math.abs(c.z - cz) > GRASS_FAR + 16) continue;

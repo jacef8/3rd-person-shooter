@@ -1,7 +1,7 @@
 // Building geometry for the near world (walls, roofs, shop fronts, house trim, furniture) as plain
 // arrays. No three.js and no page here, so the same code runs in a background worker
 // (client/chunkworker.js) as well as on the page (client/worldview.js).
-import { hash, pick, newBuf, pushBox, frameOf, wallRuns } from './geo.js';
+import { hash, pick, newBuf, pushBox, pushBeam, pushQuad, frameOf, wallRuns } from './geo.js';
 import { styleOf, condOf, wallFinish, ceilingFinish, floorFinish, pushRooms, pushShackRoofFrame, windowsOf, civicRows, shopFront, WIN, PLY } from './interior.js';
 import { pushYard, pushOutside } from './exterior.js';
 import { pushCamp } from './camps.js';
@@ -129,25 +129,35 @@ export function pushRoof(buf, r, color, wall, low = false) {
  * colour round the edge (the roof line you see from the street), and, on a big roof, a unit or two of
  * air conditioning. For drawing only (nothing up there to stand on).
  */
-export function pushFlatRoof(buf, r, wall) {
-  const turned = !!r.rects;
+export function pushFlatRoof(buf, r, wall, tbuf = null) {
+  const turned = !!r.rects, near = !!tbuf;
   const pieces = turned ? r.rects : [[r.minX, r.minZ, r.maxX, r.maxZ]];
   const ca = turned ? Math.cos(r.ang) : 1, sa = turned ? Math.sin(r.ang) : 0, ox = turned ? r.cx : 0, oz = turned ? r.cz : 0;
-  const lum = wall[0] * 0.3 + wall[1] * 0.59 + wall[2] * 0.11;
-  // a cream cornice on dark walls, dark bronze on light ones; a public building's parapet is stone, as its window surrounds are
-  const trim = r.type === 'civic' ? weathered(STONE, r.real ? condOf(r) : 0).map((v) => v * 0.94) : lum > 0.5 ? [0.3, 0.29, 0.28] : [0.84, 0.8, 0.72];
+  const tex = paint({ type: r.type, bldg: r.bldg, look: r.look, real: r.real, id: r.bldg })[1];
+  // The parapet is the wall carried up past the roof (its own brick or block, close to), with a ledge
+  // where the two meet and a thin metal cap along the top. (A thick dark band all round read as a lid.)
+  const ledge = r.type === 'civic' ? weathered(STONE, r.real ? condOf(r) : 0).map((v) => v * 0.94)
+    : tex === 'brick' ? weathered(CAST_STONE, r.real ? condOf(r) : 0) : wall.map((v) => Math.min(1, v * (tex === 'stucco' ? 1.12 : 0.74)));
+  const cap = r.type === 'civic' ? ledge : COPING;
   const tar = [0.27, 0.27, 0.28], unit = [0.66, 0.67, 0.68], top = r.top, seed = hash(r.look ?? r.bldg ?? `${r.minX},${r.minZ}`);
-  const at = (x0, z0, x1, z1, y0, h, c) => {
+  const at = (x0, z0, x1, z1, y0, h, c, to = buf, tile = 0) => {
     const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
-    pushBox(buf, { ang: r.ang || 0, ca, sa, cx: ox + mx * ca - mz * sa, cz: oz + mx * sa + mz * ca, hw: (x1 - x0) / 2, hd: (z1 - z0) / 2, y0, h }, c, 0);
+    pushBox(to, { ang: r.ang || 0, ca, sa, cx: ox + mx * ca - mz * sa, cz: oz + mx * sa + mz * ca, hw: (x1 - x0) / 2, hd: (z1 - z0) / 2, y0, h }, c, tile);
   };
+  // A ring round one piece: `o` out past its walls, `t` thick (inwards from there), from `y` up `h`.
+  const ring = (x0, z0, x1, z1, o, t, y, h, c, to = buf, tile = 0) => {
+    at(x0 - o, z0 - o, x1 + o, z0 - o + t, y, h, c, to, tile);
+    at(x0 - o, z1 + o - t, x1 + o, z1 + o, y, h, c, to, tile);
+    at(x0 - o, z0 - o + t, x0 - o + t, z1 + o - t, y, h, c, to, tile);
+    at(x1 + o - t, z0 - o + t, x1 + o, z1 + o - t, y, h, c, to, tile);
+  };
+  const PH = 0.62;   // the parapet stands this far over the top of the wall
   pieces.forEach(([x0, z0, x1, z1], i) => {
     at(x0 + 0.1, z0 + 0.1, x1 - 0.1, z1 - 0.1, top - 0.08, 0.12, tar);
-    const o = 0.1, t = 0.3, yb = top - 0.5, h = 1.2;   // cap: from just below the top of the wall to 0.7 m above it
-    at(x0 - o, z0 - o, x1 + o, z0 - o + t, yb, h, trim);
-    at(x0 - o, z1 + o - t, x1 + o, z1 + o, yb, h, trim);
-    at(x0 - o, z0 - o + t, x0 - o + t, z1 + o - t, yb, h, trim);
-    at(x1 + o - t, z0 - o + t, x1 + o, z1 + o - t, yb, h, trim);
+    ring(x0, z0, x1, z1, 0.01, 0.24, top - 0.02, PH + 0.02, wall, tbuf || buf, tbuf ? 4 : 0);   // the parapet
+    ring(x0, z0, x1, z1, 0.06, 0.36, top + PH, 0.07, cap);                                          // its cap
+    ring(x0, z0, x1, z1, 0.11, 0.2, top - 0.3, 0.3, ledge);                                          // the ledge (over the joint)
+    if (near) ring(x0, z0, x1, z1, 0.05, 0.14, top - 0.42, 0.12, ledge.map((v) => v * 0.93));       // and a step under it
     const w = x1 - x0, d = z1 - z0;
     if (i === 0 && w * d > 140) {
       for (let k = 0; k < 1 + (seed % 2) + (w * d > 900 ? 1 : 0); k++) {
@@ -156,7 +166,20 @@ export function pushFlatRoof(buf, r, wall) {
       }
     }
   });
+  // Piers at the outside corners, the wall's own stuff stood a little proud of it, up to the ledge.
+  if (!near) return;
+  const foot = (r.foot ?? r.floor ?? 0) - 0.7, inside = (x, z, k) => pieces.some(([a, b, c, d], j) => j !== k && x > a - 0.05 && x < c + 0.05 && z > b - 0.05 && z < d + 0.05);
+  const pc = wall.map((v) => v * 0.9), P = 0.34, O = 0.06;
+  pieces.forEach(([x0, z0, x1, z1], k) => {
+    for (const [x, z, sx, sz] of [[x0, z0, 1, 1], [x1, z0, -1, 1], [x0, z1, 1, -1], [x1, z1, -1, -1]]) {
+      if (inside(x, z, k)) continue;
+      const xa = x - sx * O, za = z - sz * O;
+      at(Math.min(xa, x + sx * P), Math.min(za, z), Math.max(xa, x + sx * P), Math.max(za, z), foot, top - 0.42 - foot, pc, tbuf, 4);
+      at(Math.min(xa, x), Math.min(z, z + sz * P), Math.max(xa, x), Math.max(z, z + sz * P), foot, top - 0.42 - foot, pc, tbuf, 4);
+    }
+  });
 }
+const CAST_STONE = [0.8, 0.77, 0.7], COPING = [0.44, 0.44, 0.43];
 /** Two slopes along the long side and two gable ends, over one rectangle (in its own frame, turned into place). */
 /**
  * A shop front on the wall that faces the road (`toward`: a point on it): a glass front in panes with
@@ -164,7 +187,7 @@ export function pushFlatRoof(buf, r, wall) {
  * above. For drawing only.
  */
 export const GLASS = [0.16, 0.22, 0.28], FRAME = [0.14, 0.13, 0.12], KICK = [0.55, 0.54, 0.52], AWNINGS = [[0.55, 0.12, 0.1], [0.12, 0.3, 0.2], [0.14, 0.2, 0.4], [0.3, 0.3, 0.32], [0.5, 0.36, 0.16]];
-export function pushStorefront(buf, glass, r, toward, litGlass = glass) {
+export function pushStorefront(buf, glass, r, toward, litGlass = glass, tbuf = null) {
   const f = frameOf(r), sf = shopFront(r, f, toward);
   if (!sf) return;
   const { nx, nz, wx, wz, len, ux, uz, front, pw, y0, gh, floor, doors, panes, boards, cond } = sf, seed = hash(r.look ?? r.bldg ?? 1);
@@ -206,6 +229,19 @@ export function pushStorefront(buf, glass, r, toward, litGlass = glass) {
     const w = half ? (front + 0.4) * 0.55 : front + 0.4, c = half ? ((seed >>> 8) % 2 ? 1 : -1) * (front + 0.4 - w) / 2 : 0;
     at(buf, c, 0.55, ay, 0.12, w, 1.1, col);
     at(buf, c, 1.08, ay - 0.28, 0.4, w, 0.04, col);
+  }
+  // A one-storey shop on most streets carries its front wall up over the roof, a raised panel with a
+  // cap on it (the parapet's own cap, PH = 0.62 over the wall: pushFlatRoof), so it stands taller than its sides.
+  if (tbuf && !r.roof && r.top - floor < 5.2 && (seed >>> 13) % 3 !== 0) {
+    const W = Math.min(len - 1.4, Math.max(5, front * 0.7)), y = r.top + 0.6, h = 0.55 + ((seed >>> 15) % 3) * 0.25, wall = wallColor(r);
+    if (W > 3) {
+      const box = (to, u, out, yy, hh, w, d, c, tile) => {
+        const px = wx + ux * u + nx * out, pz = wz + uz * u + nz * out;
+        pushBox(to, { ang: f.ang, ca: f.ca, sa: f.sa, cx: f.ox + px * f.ca - pz * f.sa, cz: f.oz + px * f.sa + pz * f.ca, hw: Math.abs(ux) * w / 2 + Math.abs(nx) * d / 2, hd: Math.abs(uz) * w / 2 + Math.abs(nz) * d / 2, y0: yy, h: hh }, c, tile);
+      };
+      box(tbuf, 0, -0.11, y, h, W, 0.24, wall, 4);
+      box(buf, 0, -0.11, y + h, 0.07, W + 0.1, 0.36, COPING);
+    }
   }
   // Upper floors: a window every 3 m (boarded here and there on a derelict building).
   for (let fy = floor + 3.6; fy + 1.6 < r.top - 0.4; fy += 3.4) {
@@ -388,7 +424,7 @@ export function pushFurniture(buf, b) {
       P(0, 0, 0, H, L, D, wood);
   }
 }
-export function pushHouseDetail(buf, glass, r, roofColor, litGlass = glass) {
+export function pushHouseDetail(buf, glass, r, roofColor, litGlass = glass, roofBuf = null) {
   const rects = r.rects || [[r.minX, r.minZ, r.maxX, r.maxZ]];
   const turned = !!r.rects, ca = turned ? Math.cos(r.ang) : 1, sa = turned ? Math.sin(r.ang) : 0, ox = turned ? r.cx : 0, oz = turned ? r.cz : 0;
   // (`floor`: where its walls start, below the ground on a real building; `fy`: the ground at its walls, the level of its floor)
@@ -455,13 +491,81 @@ export function pushHouseDetail(buf, glass, r, roofColor, litGlass = glass) {
   if (front) {
     const [lx, lz] = local(front.x, front.z), run = runs.find((q) => (q.nz ? Math.abs(lz - q.at) < 0.5 : Math.abs(lx - q.at) < 0.5));
     if (run) {
-      const u = run.nz ? lx : lz, pw = Math.min(run.len - 0.4, 4.2), py = Math.max(fy + 2.15, (front.top ?? 0) + 0.35);
-      onRun(buf, run, u, 1.25, py, 0.14, pw, 2.5, roofColor);                 // the porch roof
-      onRun(buf, run, u, 2.46, py - 0.12, 0.14, pw, 0.08, trim);              // its fascia
-      for (const s of [-1, 1]) onRun(buf, run, u + s * (pw / 2 - 0.15), 2.35, fy - 0.7, py - fy + 0.7, 0.16, 0.16, trim);   // posts
+      const u = run.nz ? lx : lz, pw = Math.min(run.len - 0.4, 4.2), py = Math.max(fy + 2.15, (front.top ?? 0) + 0.35), dep = 2.1, pu = pw / 2 - 0.12;
+      // A point `out` from the wall and `uu` along it, at height `yy`, in the world.
+      const P = (uu, out, yy) => { const lx2 = run.nz ? uu : run.at + run.nx * out, lz2 = run.nz ? run.at + run.nz * out : uu; return [ox + lx2 * ca - lz2 * sa, yy, oz + lx2 * sa + lz2 * ca]; };
+      const deck = weathered(DECK, cd);
+      onRun(buf, run, u, dep / 2 + 0.03, fy - 0.9, 0.93, pw, dep, deck);                                   // the deck, at the floor's level
+      for (const [k, top] of [[0, fy - 0.17], [1, fy - 0.37]]) onRun(buf, run, u, dep + 0.2 + k * 0.32, fy - 1.1, top - (fy - 1.1), 1.3, 0.32, deck);   // two steps down
+      for (const s of [-1, 1]) {
+        onRun(buf, run, u + s * pu, dep - 0.09, fy, py - fy, 0.18, 0.18, trim);                              // a post
+        for (const yy of [fy + 0.95, fy + 0.14]) {                                                            // rails: along the side, and across the front to the steps
+          pushBeam(buf, P(u + s * pu, 0.1, yy), P(u + s * pu, dep - 0.09, yy), 0.07, 0.07, trim);
+          pushBeam(buf, P(u + s * pu, dep - 0.09, yy), P(u + s * 0.7, dep - 0.09, yy), 0.07, 0.07, trim);
+        }
+        for (let t = 0.5; t < dep - 0.3; t += 0.5) pushBeam(buf, P(u + s * pu, t, fy + 0.14), P(u + s * pu, t, fy + 0.95), 0.045, 0.045, trim);   // balusters
+        for (let t = pu - 0.45; t > 0.85; t -= 0.45) pushBeam(buf, P(u + s * t, dep - 0.09, fy + 0.14), P(u + s * t, dep - 0.09, fy + 0.95), 0.045, 0.045, trim);
+      }
+      // Its roof: shingles sloping down away from the house, on a beam across the posts, boards round the edge.
+      const yIn = py + 0.5, ext = dep + 0.25, e = pw / 2 + 0.2;
+      pushBeam(buf, P(u - pu - 0.1, dep - 0.09, py - 0.1), P(u + pu + 0.1, dep - 0.09, py - 0.1), 0.16, 0.2, trim);
+      const q = [P(u - e, 0, yIn), P(u + e, 0, yIn), P(u + e, ext, py), P(u - e, ext, py)];
+      const ny2 = (q[1][2] - q[0][2]) * (q[3][0] - q[0][0]) - (q[1][0] - q[0][0]) * (q[3][2] - q[0][2]);
+      pushQuad(roofBuf || buf, ny2 >= 0 ? q : [q[0], q[3], q[2], q[1]], roofColor);
+      pushBeam(buf, P(u - e, ext, py - 0.07), P(u + e, ext, py - 0.07), 0.05, 0.2, trim);                    // fascia
+      for (const s of [-1, 1]) pushBeam(buf, P(u + s * e, 0, yIn - 0.07), P(u + s * e, ext, py - 0.07), 0.05, 0.2, trim);
     }
   }
 }
+/**
+ * What makes a pitched roof read as built rather than a sheet: boards along the eaves and up the gable
+ * ends, the underside of the overhang closed in, a cap along the ridge, gutters with their downspouts at
+ * the corners, and on some houses a brick chimney through the roof. Same pieces as roofPiece works out.
+ */
+const GUTTER = [0.86, 0.86, 0.84], CHIMNEY_CAP = [0.55, 0.54, 0.52];
+export function pushRoofTrim(B, r, roof) {
+  const rects = r.rects || [[r.minX, r.minZ, r.maxX, r.maxZ]];
+  const turned = !!r.rects, ca = turned ? Math.cos(r.ang) : 1, sa = turned ? Math.sin(r.ang) : 0, ox = turned ? r.cx : 0, oz = turned ? r.cz : 0;
+  const cd = r.real ? condOf(r) : 0, trim = weathered(TRIM, cd), gutter = weathered(GUTTER, cd), cap = roof.map((v) => v * 0.72);
+  const seed = hash(r.look ?? r.bldg ?? 7), fy = r.pad ?? r.floor ?? 0, y = r.top, o = 0.4;
+  const W = ([x, yy, z]) => [ox + x * ca - z * sa, yy, oz + x * sa + z * ca];
+  // Points given as [along the ridge, up, across it] in a piece's own axes; `X`: the ridge runs along x.
+  const beam = (X, a, b, w, h, c) => pushBeam(B.plain, W(X ? a : [a[2], a[1], a[0]]), W(X ? b : [b[2], b[1], b[0]]), w, h, c);
+  const inOther = (i, x, z) => rects.some(([a, b, c2, d], j) => j !== i && x > a - 0.05 && x < c2 + 0.05 && z > b - 0.05 && z < d + 0.05);
+  rects.forEach(([minX, minZ, maxX, maxZ], i) => {
+    const X = maxX - minX >= maxZ - minZ;
+    // In the piece's own axes: `l` along the ridge, `c` across it.
+    const [l0, l1, c0, c1] = X ? [minX, maxX, minZ, maxZ] : [minZ, maxZ, minX, maxX];
+    const L0 = l0 - o, L1 = l1 + o, C0 = c0 - o, C1 = c1 + o, cm = (C0 + C1) / 2, span = C1 - C0, rh = Math.min(3.2, span * 0.38);
+    for (const [C, c, s] of [[C0, c0, -1], [C1, c1, 1]]) {
+      beam(X, [L0, y - 0.08, C + s * 0.02], [L1, y - 0.08, C + s * 0.02], 0.05, 0.24, trim);              // fascia
+      beam(X, [L0, y - 0.19, (C + c) / 2], [L1, y - 0.19, (C + c) / 2], o, 0.03, trim);                    // soffit
+      beam(X, [L0 + 0.05, y - 0.15, C + s * 0.1], [L1 - 0.05, y - 0.15, C + s * 0.1], 0.13, 0.11, gutter); // gutter
+      for (const [L, k] of [[L0, 1], [L1, -1]]) beam(X, [L, y - 0.06, C], [L, y + rh - 0.06, cm], 0.07, 0.24, trim);   // rake boards, up the gable
+      // A downspout off each end of the gutter, back to the wall and down it, where it isn't against another piece.
+      for (const [l, k] of [[l0 + 0.25, 1], [l1 - 0.25, -1]]) {
+        if ((seed >> (i + (s > 0 ? 2 : 0) + (k > 0 ? 1 : 0))) % 2 && rects.length === 1) continue;   // (on two or three corners of a plain house, not all four)
+        const lx = X ? l : c, lz = X ? c : l;
+        if (inOther(i, lx + (X ? 0 : s * 0.3), lz + (X ? s * 0.3 : 0))) continue;
+        const wallC = c + s * 0.07;
+        beam(X, [l, y - 0.2, C + s * 0.1], [l, y - 0.55, wallC], 0.08, 0.08, gutter);
+        beam(X, [l, y - 0.55, wallC], [l, fy + 0.25, wallC], 0.08, 0.08, gutter);
+        beam(X, [l, fy + 0.25, wallC], [l, fy + 0.06, wallC + s * 0.25], 0.08, 0.08, gutter);
+      }
+    }
+    beam(X, [L0, y + rh + 0.02, cm], [L1, y + rh + 0.02, cm], 0.3, 0.07, cap);   // ridge cap
+    // A brick chimney on some houses: up through one slope, near a gable end.
+    if (i === 0 && seed % 5 < 2 && l1 - l0 > 6) {
+      const at = (seed >> 4) % 2 ? l0 + 1.3 : l1 - 1.3, cc = cm + (span / 2) * 0.35 * ((seed >> 5) % 2 ? 1 : -1), top = y + rh + 0.75;
+      const [cx, cz] = X ? [at, cc] : [cc, at], w = W([cx, 0, cz]);
+      const box = { ang: r.ang || 0, ca, sa, cx: w[0], cz: w[2], hw: 0.42, hd: 0.36, y0: y - 0.3, h: top - (y - 0.3) };
+      pushBox(B.brick, box, weathered(CHIMNEY_BRICK, cd), 4);
+      pushBox(B.plain, { ...box, hw: 0.5, hd: 0.44, y0: top, h: 0.09 }, CHIMNEY_CAP, 0);
+    }
+  });
+}
+const CHIMNEY_BRICK = [0.6, 0.32, 0.25], DECK = [0.56, 0.48, 0.39];
+
 /**
  * A public building's walls: a dark course round the foot, a band of stone where the floor above is, and
  * its rows of windows in stone surrounds (interior.js windowsOf: the same ones its rooms show from inside),
@@ -641,11 +745,12 @@ export function buildChunkBuffers({ boxes, bldgs, homes = [], ownHouse = null })
   for (const r of bldgs) {
     const wall = wallColor(r), roof = roofColor(r);
     if (r.roof) pushRoof(r.type === 'barn' ? B.roof : B.shingles, r, roof, wall);
-    if (r.type === 'home') pushHouseDetail(B.plain, B.panes, r, roof.map((v) => v * 0.8), B.litpanes);
+    if (r.roof && (r.type === 'home' || r.type === 'farmhouse')) pushRoofTrim(B, r, roof);
+    if (r.type === 'home') pushHouseDetail(B.plain, B.panes, r, roof.map((v) => v * 0.8), B.litpanes, B.shingles);
     else if (r.type === 'warehouse') pushRoof(B.roof, r, roof, wall, true);
-    else if ((r.type === 'building' || r.type === 'civic') && !r.roof) pushFlatRoof(B.plain, r, wall);   // (a hall under a pitched roof has eaves, not a parapet: the same as it is drawn from far off)
+    else if ((r.type === 'building' || r.type === 'civic') && !r.roof) pushFlatRoof(B.plain, r, wall, B[paint({ type: r.type, bldg: r.bldg, look: r.look, real: r.real, id: r.bldg })[1]] || B.plain);   // (a hall under a pitched roof has eaves, not a parapet: the same as it is drawn from far off)
     if (r.type === 'civic') pushCivicDetail(B.plain, B.panes, r, B.litpanes);
-    if (r.front) pushStorefront(B.plain, B.panes, r, r.front, B.litpanes);
+    if (r.front) pushStorefront(B.plain, B.panes, r, r.front, B.litpanes, B[paint({ type: r.type, bldg: r.bldg, look: r.look, real: r.real, id: r.bldg })[1]] || B.plain);
     pushOutside(B, r, { color: wall });
     // A floor on the building's level pad (real buildings; the others stand on town paving).
     if (r.pad !== undefined && r.rects) {
