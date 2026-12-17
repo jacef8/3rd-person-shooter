@@ -6,6 +6,13 @@
 extends Node3D
 
 const Trees = preload("res://scripts/trees.gd")
+const Town = preload("res://scripts/town.gd")
+const DCHUNK := 160.0        # buildings are drawn per 160 m chunk: plain boxes, or full detail close by (town.gd)
+## Map boxes the detailed chunks draw (client/chunkgeo.js isChunkBox); the rest stay plain boxes always.
+const APART := ["terminal", "rail", "tree", "pine", "canopy", "tank", "car", "vehiclebody", "scrub"]
+var town                     # the detailed buildings near you (town.gd)
+var dbox := {}               # chunk key -> [box index] for the boxes a detailed chunk replaces
+var dmesh := {}              # chunk key -> MeshInstance3D of those boxes, plain
 const TREE_R := 520.0       # trees are drawn this far out
 const TREE_FULL := 90.0     # the full build of a tree within this distance, the light one beyond
 var loaded := false
@@ -62,6 +69,9 @@ func _ready() -> void:
 func start(base: String) -> void:
 	base_http = base
 	trees = Trees.new()
+	town = Town.new()
+	add_child(town)
+	town.start(base)
 	await _load()
 	_materials()
 	_far_ground()
@@ -129,6 +139,10 @@ func _load() -> void:
 		var key := _cell_key((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5)
 		if not box_cells.has(key): box_cells[key] = []
 		box_cells[key].append(bi)
+		if not (types[int(b[6])] in APART):
+			var dk := Vector2i(int(floor((b[0] + b[2]) * 0.5 / DCHUNK)), int(floor((b[1] + b[3]) * 0.5 / DCHUNK)))
+			if not dbox.has(dk): dbox[dk] = []
+			dbox[dk].append(bi)
 	for ri in roads.size():
 		var r = roads[ri]
 		var a := Vector2(r[0], r[1]); var c := Vector2(r[2], r[3])
@@ -306,7 +320,7 @@ void fragment() {
 ## Buildings and solid objects of one cell as one mesh; roads of one cell as strips on the ground.
 func _build_cell(key: Vector2i) -> Node3D:
 	var node := Node3D.new()
-	var list: Array = box_cells.get(key, [])
+	var list: Array = box_cells.get(key, []).filter(func(bi): return types[int(boxes[bi][6])] in APART)   # (buildings: per chunk, _update_dchunks)
 	if list.size() > 0:
 		var st := SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -417,8 +431,36 @@ func update(px: float, pz: float) -> void:
 	for key in cells.keys():
 		if not wantc.has(key):
 			cells[key].queue_free(); cells.erase(key)
+	_update_dchunks(px, pz)
 	if Vector2(px, pz).distance_to(collide_at) > 20.0:
 		_rebuild_collision(px, pz)
+
+## Buildings per 160 m chunk: plain boxes out to the cell range, hidden where town.gd has the detail.
+func _update_dchunks(px: float, pz: float) -> void:
+	town.update(px, pz)
+	var cx := int(floor(px / DCHUNK)); var cz := int(floor(pz / DCHUNK))
+	var r := int(CELL_RANGE / DCHUNK)
+	var built := 0
+	for dz in range(-r, r + 1):
+		for dx in range(-r, r + 1):
+			var key := Vector2i(cx + dx, cz + dz)
+			if not dbox.has(key) or dmesh.has(key) or built >= 3: continue
+			if Vector2(dx, dz).length() > r + 0.5: continue
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			for bi in dbox[key]: _add_box(st, boxes[bi])
+			st.generate_normals()
+			var mi := MeshInstance3D.new()
+			mi.mesh = st.commit()
+			mi.material_override = box_mat
+			add_child(mi)
+			dmesh[key] = mi
+			built += 1
+	for key in dmesh.keys():
+		if absi(key.x - cx) > r + 1 or absi(key.y - cz) > r + 1:
+			dmesh[key].queue_free(); dmesh.erase(key)
+		else:
+			dmesh[key].visible = not town.has_detail(key)
 
 ## Box colliders for everything solid within reach (the player walks into walls, not through them).
 func _rebuild_collision(px: float, pz: float) -> void:

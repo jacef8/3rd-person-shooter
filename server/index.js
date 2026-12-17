@@ -218,8 +218,23 @@ if (process.send) process.on('message', (m) => {
   } else if (m?.t === 'check') process.send({ t: 'check', id: m.id, ...checkPlacement(Number(m.si), m.e || {}) });
   // The Godot client's copy of the map (server/gmap.js): packed once, written beside the other temp files.
   else if (m?.t === 'gmap') gmapFiles().then((dir) => process.send({ t: 'gmap', id: m.id, dir }), (e) => process.send({ t: 'gmap', id: m.id, error: String(e) }));
+  else if (m?.t === 'gchunk') gchunkFile(m.cx, m.cz).then((file) => process.send({ t: 'gchunk', id: m.id, file }), (e) => process.send({ t: 'gchunk', id: m.id, error: String(e) }));
   else if (m?.t === 'nature') process.send({ t: 'nature', id: m.id, tiles: natureTiles(map, (m.tiles || []).filter((q) => Array.isArray(q) && q.length === 2 && q.every(Number.isInteger)), map.felled) });
 });
+// One chunk of detailed buildings for the Godot client (server/gchunk.js), made when first asked for and
+// kept on disk beside the map. (The builder is loaded on first use: no cost to a world nobody asks.)
+let gchunkMod = null;
+async function gchunkFile(cx, cz) {
+  if (!Number.isInteger(cx) || !Number.isInteger(cz) || Math.abs(cx) > 400 || Math.abs(cz) > 400) throw new Error('Bad chunk');
+  const dir = path.join(os.tmpdir(), `deadzone-gchunk-${WORLD_ID}-${MAP_SUM}`), file = path.join(dir, `${cx}_${cz}.bin.gz`);
+  if (fs.existsSync(file)) return file;
+  gchunkMod ??= import('./gchunk.js');
+  const { packChunk } = await gchunkMod;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file + '.tmp', zlib.gzipSync(packChunk(map, cx, cz), { level: 6 }));
+  fs.renameSync(file + '.tmp', file);
+  return file;
+}
 let gmapReady = null;
 // (Packed only when a Godot client first asks: packing takes the world ~16 s, and done at start-up it
 // froze the game for everyone joining just after an update.)

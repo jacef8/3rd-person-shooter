@@ -23,7 +23,14 @@ if [ "${WINDOWS:-0}" = 1 ]; then
 fi
 if [ "${ANDROID:-0}" = 1 ]; then
   mkdir -p build/android
-  "$GODOT" --headless --path . --export-debug "Android" build/android/deadzone.apk
-  cp build/android/deadzone.apk ../client/apk/deadzone-godot.apk
+  # Godot exports it unsigned (its own signing needs the Android SDK); tvpatch adds the Android TV
+  # launcher entry so it shows on the Shield home screen, then apksig (APKSIG=dir with apksig.jar and
+  # the compiled tools/apksign/Sign.class) signs it with the repo's test key.
+  "$GODOT" --headless --path . --export-debug "Android" build/android/deadzone-unsigned.apk
+  python3 -I ../tools/apksign/tvpatch.py build/android/deadzone-unsigned.apk build/android/deadzone-tv.apk
+  APKSIG=${APKSIG:-/opt/apksig}
+  java --add-exports java.base/sun.security.x509=ALL-UNNAMED --add-exports java.base/sun.security.pkcs=ALL-UNNAMED \
+    --add-exports java.base/sun.security.util=ALL-UNNAMED -cp "$APKSIG/apksig.jar:$APKSIG" Sign \
+    ../android/deadzone-test.keystore deadzone deadzone build/android/deadzone-tv.apk ../client/apk/deadzone-godot.apk
 fi
 ls -la web

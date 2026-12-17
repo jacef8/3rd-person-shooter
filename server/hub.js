@@ -364,6 +364,17 @@ async function gmapApi(req, res, url) {
     const ans = await askWorld({ t: 'nature', tiles }, null, 5000);
     return ans ? json(res, 200, { tiles: ans.tiles }) : json(res, 503, { error: 'World not ready' });
   }
+  if (name === 'chunk') {   // one chunk of detailed buildings (server/gchunk.js), gzipped
+    const [cx, cz] = (new URL(req.url, 'http://x').searchParams.get('c') || '').split(',').map(Number);
+    if (!Number.isInteger(cx) || !Number.isInteger(cz)) return json(res, 400, { error: 'Bad chunk' });
+    const ans = await askWorld({ t: 'gchunk', cx, cz }, null, 30000);
+    if (!ans?.file) return json(res, 503, { error: ans?.error || 'World not ready' });
+    return fs.readFile(ans.file, (err, buf) => {
+      if (err) return json(res, 500, { error: 'Missing' });
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Encoding': 'gzip', 'Cache-Control': 'no-cache', 'Content-Length': buf.length });
+      res.end(buf);
+    });
+  }
   const f = GMAP_FILES[name];
   if (!f) return json(res, 404, { error: 'No such file' });
   const ans = await askWorld({ t: 'gmap' }, null, 120000);

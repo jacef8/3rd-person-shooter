@@ -61,6 +61,14 @@ var btn_fire: Button
 var btn_aim: Button
 var btn_reload: Button
 var toast_until := 0.0
+var fps_label: Label
+var play_btn: Button
+# How smoothly it runs: frame times since the last report, sent to the server every 15 s (as the web
+# client's perfReport is) so a Shield's or a phone's real numbers show in the server's log.
+var frame_ms := PackedFloat32Array()
+var perf_at := 0.0
+var pad_reload := false
+const PAD_DEAD := 0.18
 
 func _ready() -> void:
 	arsenal = JSON.parse_string(FileAccess.get_file_as_string("res://map/arsenal.json")).archetypes
@@ -75,6 +83,7 @@ func _ready() -> void:
 	net.opened.connect(_on_open)
 	net.closed.connect(func(): _status("Connection lost — reconnecting…"); in_game = false; await get_tree().create_timer(2.0).timeout; net.connect_to_world(1))
 	_build_ui()
+	_device_settings()
 	if OS.get_environment("DEADZONE_AUTOPLAY") == "1" or (OS.has_feature("web") and str(JavaScriptBridge.eval("location.search")).contains("autoplay")):   # tests: skip the start screen
 		_on_play.call_deferred()
 
@@ -206,10 +215,8 @@ func _on_message(m: Dictionary) -> void:
 			player.position = Vector3(m.x, world.height(m.x, m.z), m.z)
 			yaw = m.get("yaw", 0.0)
 			_test_shot.call_deferred()
-			if m.get("firstDeploy", false):
-				net.send({ "t": "deploy", "kind": "lz", "id": randi() % 25 })
-			elif m.get("deploy") != null:
-				_show_respawn(true)
+			if m.get("firstDeploy", false) or m.get("deploy") != null:
+				net.send({ "t": "deploy", "kind": "town", "id": 0 })   # (the test build: straight into Bristol, to set beside the browser)
 			in_game = true
 			_status("")
 		"deployed":
@@ -232,7 +239,7 @@ func _on_message(m: Dictionary) -> void:
 		"snap":
 			_on_snap(m)
 			if OS.get_environment("DEADZONE_AUTOPLAY") == "1" and Engine.get_process_frames() % 40 == 0:
-				print("SNAP players=%d bots=%d me=%s tiles=%d cells=%d" % [m.get("players", []).size(), m.get("bots", []).size(), player.position, world.tiles.size(), world.cells.size()])
+				print("SNAP players=%d bots=%d me=%s tiles=%d cells=%d town=%s" % [m.get("players", []).size(), m.get("bots", []).size(), player.position, world.tiles.size(), world.cells.size(), world.town.stats if world.town else {}])
 		"shot":
 			_on_shot(m)
 
@@ -301,8 +308,14 @@ func _physics_process(dt: float) -> void:
 	if Input.is_physical_key_pressed(KEY_S): mv.y -= 1
 	if Input.is_physical_key_pressed(KEY_A): mv.x -= 1
 	if Input.is_physical_key_pressed(KEY_D): mv.x += 1
+	var pad := _pad_stick(JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y)
+	mv += Vector2(pad.x, -pad.y)
 	if mv.length() > 1.0: mv = mv.normalized()
-	var sprint := (stick_id >= 0 and stick_vec.length() > 0.95) or Input.is_physical_key_pressed(KEY_SHIFT)
+	if _has_pad():   # a controller (the Shield's): triggers aim and fire
+		aiming = Input.get_joy_axis(0, JOY_AXIS_TRIGGER_LEFT) > 0.4 or (aiming and btn_aim.visible)
+		var rt := Input.get_joy_axis(0, JOY_AXIS_TRIGGER_RIGHT) > 0.4
+		if rt or not btn_fire.visible: firing = rt
+	var sprint := (stick_id >= 0 and stick_vec.length() > 0.95) or Input.is_physical_key_pressed(KEY_SHIFT) or (pad.length() > 0.9 and Input.is_joy_button_pressed(0, JOY_BUTTON_LEFT_STICK)) or pad.length() > 0.97
 	sprint = sprint and not aiming and mv.y > 0.3
 	var speed := AIM_SPEED if aiming else (SPRINT if sprint else WALK)
 	var fwd := Vector3(sin(yaw), 0, cos(yaw))
@@ -333,6 +346,12 @@ func _physics_process(dt: float) -> void:
 		net.send({ "t": "state", "tp": tp, "x": snappedf(player.position.x, 0.001), "z": snappedf(player.position.z, 0.001), "yaw": yaw, "pitch": pitch, "crouch": false, "prone": false, "aim": aiming, "sprint": sprint })
 
 func _process(dt: float) -> void:
+	_perf(dt)
+	# The right stick looks round, faster the further it's pushed.
+	var look := _pad_stick(JOY_AXIS_RIGHT_X, JOY_AXIS_RIGHT_Y)
+	if in_game and look != Vector2.ZERO:
+		var rate := 2.6 * (0.45 if aiming else 1.0)
+		_look(Vector2(look.x * absf(look.x), look.y * absf(look.y)) * rate * dt, 1.0)
 	# Everyone else, drawn a tenth of a second behind, gliding between updates.
 	var t := Time.get_ticks_msec() - SMOOTH_MS
 	for id in others:
@@ -430,6 +449,59 @@ func _unhandled_input(e: InputEvent) -> void:
 		if e.physical_keycode == KEY_ESCAPE: Input.mouse_mode = Input.MOUSE_MODE_VISIBLE; mouse_captured = false
 		if e.physical_keycode == KEY_R: net.send({ "t": "reload" })
 
+func _has_pad() -> bool:
+	return Input.get_connected_joypads().size() > 0
+
+## A stick, with the slack in the middle taken out (zero inside it, then 0 to 1).
+func _pad_stick(ax: JoyAxis, ay: JoyAxis) -> Vector2:
+	if not _has_pad(): return Vector2.ZERO
+	var v := Vector2(Input.get_joy_axis(0, ax), Input.get_joy_axis(0, ay))
+	var l := v.length()
+	if l < PAD_DEAD: return Vector2.ZERO
+	return v / l * minf(1.0, (l - PAD_DEAD) / (1.0 - PAD_DEAD))
+
+func _input(e: InputEvent) -> void:
+	if e is InputEventJoypadButton and e.pressed:
+		if not in_game and start_panel.visible and e.button_index == JOY_BUTTON_A: _on_play(); get_viewport().set_input_as_handled()
+		elif respawn_btn.visible and e.button_index == JOY_BUTTON_A: respawn_btn.pressed.emit(); get_viewport().set_input_as_handled()
+		elif in_game and e.button_index == JOY_BUTTON_X: net.send({ "t": "reload" })
+	if (e is InputEventJoypadButton or e is InputEventJoypadMotion) and btn_fire.visible:
+		for b in [btn_fire, btn_aim, btn_reload]:
+			b.visible = false   # (a controller in hand: no buttons on the screen)
+
+## The phone or TV box: 3D drawn at no more than 1080 lines (a Shield on a 4K TV would otherwise draw
+## four times the pixels), and the detailed buildings out to a shorter distance.
+func _device_settings() -> void:
+	if not OS.has_feature("mobile"): return
+	var h := float(DisplayServer.window_get_size().y)
+	if h > 1100.0: get_viewport().scaling_3d_scale = clampf(1080.0 / h, 0.5, 1.0)
+	world.town.detail_r = 320.0
+
+## Frame times, the readout in the corner, and a report to the server every 15 s.
+func _perf(dt: float) -> void:
+	frame_ms.append(dt * 1000.0)
+	var now := Time.get_ticks_msec() / 1000.0
+	if fps_label and Engine.get_process_frames() % 20 == 0:
+		fps_label.text = "%d fps" % Engine.get_frames_per_second()
+	if now - perf_at < 15.0 or frame_ms.size() < 30: return
+	perf_at = now
+	var sorted := frame_ms.duplicate(); sorted.sort()
+	var n := sorted.size()
+	var slow := 0
+	for v in frame_ms: if v > 50.0: slow += 1
+	var st: Dictionary = world.town.stats if world.town else {}
+	net.send({ "t": "perf", "app": "godot", "fps": n / maxf(0.001, _sum(frame_ms) / 1000.0), "ms50": sorted[n / 2], "ms90": sorted[int(n * 0.9)], "worst": sorted[n - 1], "slow": slow,
+		"chip": RenderingServer.get_video_adapter_name(), "gfx": str(ProjectSettings.get_setting("rendering/renderer/rendering_method.mobile" if OS.has_feature("mobile") else "rendering/renderer/rendering_method")),
+		"px": "%dx%d" % [get_viewport().get_visible_rect().size.x * get_viewport().scaling_3d_scale, get_viewport().get_visible_rect().size.y * get_viewport().scaling_3d_scale],
+		"calls": Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), "tris": Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME),
+		"chunks": st.get("chunks", 0), "heap": Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, "vram": Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0 })
+	frame_ms.clear()
+
+func _sum(a: PackedFloat32Array) -> float:
+	var t := 0.0
+	for v in a: t += v
+	return t
+
 func _look(rel: Vector2, sens: float) -> void:
 	var s := sens * (cam.fov / 70.0)
 	yaw -= rel.x * s
@@ -502,11 +574,19 @@ func _build_ui() -> void:
 	name_edit = LineEdit.new(); name_edit.placeholder_text = "Your name"; name_edit.text = _profile().name
 	name_edit.add_theme_font_size_override("font_size", 24)
 	var play := Button.new(); play.text = "Play"; play.add_theme_font_size_override("font_size", 28)
+	play_btn = play
 	play.custom_minimum_size = Vector2(0, 64)
 	play.pressed.connect(_on_play)
 	box.add_child(title); box.add_child(name_edit); box.add_child(play)
 	start_panel.add_child(box)
 	ui.add_child(start_panel)
+	play.grab_focus.call_deferred()   # (a TV remote or controller: A plays)
+	fps_label = Label.new()
+	fps_label.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	fps_label.position = Vector2(-110, 12)
+	fps_label.add_theme_font_size_override("font_size", 18)
+	fps_label.modulate = Color(1, 1, 1, 0.75)
+	ui.add_child(fps_label)
 	_set_hud(false)
 
 func _touch_button(text: String, pos: Vector2, size: Vector2, col: Color) -> Button:
@@ -522,7 +602,8 @@ func _touch_button(text: String, pos: Vector2, size: Vector2, col: Color) -> But
 	return b
 
 func _set_hud(on: bool) -> void:
-	for c in [hp_bar, ammo_label, cross, btn_fire, btn_aim, btn_reload]: c.visible = on
+	for c in [hp_bar, ammo_label, cross]: c.visible = on
+	for c in [btn_fire, btn_aim, btn_reload]: c.visible = on and not _has_pad()
 
 func _on_play() -> void:
 	var nm := name_edit.text.strip_edges()
