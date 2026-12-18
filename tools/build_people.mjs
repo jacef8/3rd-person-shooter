@@ -9,6 +9,7 @@
 //   characters: github.com/MaxiGarcia13/conter-strai  assets/glb/characters/{soldiers,civilians}
 //   clips:      github.com/chetansinghsajwan/unity-titanfall  Assets/Charcters/Animations/Locomotions
 // Usage: node tools/build_people.mjs <folder of character .glb> <folder of clip .fbx>
+// (this writes anims.glb afresh: run tools/build_ual.mjs after it to add the upright and pistol clips back)
 import fs from 'node:fs';
 import path from 'node:path';
 import { NodeIO, Document } from '@gltf-transform/core';

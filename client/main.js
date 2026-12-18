@@ -23,7 +23,7 @@ import { createPost, gradeGLSL, GRADE } from '/post.js';
 import { startFx, playFx, drawFx } from '/fx.js';
 import { OUTFITS as LOOK_OUTFITS, DYES, cleanLook } from '/shared/looks.js';
 import { Sky as EnvSky } from '/addons/objects/Sky.js';
-import { attachPerson, animatePerson, handsOnGun, handsOnBars, pumpArms, chestAt, hangFrom, preloadPeople, flinch } from '/people.js';
+import { attachPerson, animatePerson, handsOnGun, gunInHand, handsOnBars, chestAt, hangFrom, preloadPeople, flinch } from '/people.js';
 import { ACT_POSE, updateAction, disposeActionProps } from '/actions.js';
 import { startLobbyFx } from '/lobbyfx.js';
 import { createWorldView, SKY_HORIZON } from '/worldview.js';
@@ -1532,7 +1532,11 @@ function updateCharacterMesh(g, c, dt) {
     u.gun.visible = armed;
     const cd = camera.position.distanceTo(g.position), detail = cd < 60 ? 1 : cd < 130 ? 0.3 : 0.1;
     const pitch = c.pitch || 0;
-    const fine = animatePerson(g, u.rig, { speed: still || act ? 0 : Math.hypot(u.vx, u.vz), fwd: still ? 0 : fwd, side: still ? 0 : side, crouch: crouched || !!kneel, seated, armed, aiming: aimNow && !act, pitch: act ? 0 : pitch, detail }, adt);
+    const pistol = gunObj?.userData.archetype === 'sidearm';
+    // (a pistol: the clips show the shot and the reload; the reload as far as gunPose last worked it out)
+    const shot = u.firedAt && now - u.firedAt < 1000 ? (now - u.firedAt) / 1000 : null;
+    const reload = u.rlEnd && now < u.rlEnd ? 1 - (u.rlEnd - now) / u.rlDur : -1;
+    const fine = animatePerson(g, u.rig, { speed: still || act ? 0 : Math.hypot(u.vx, u.vz), fwd: still ? 0 : fwd, side: still ? 0 : side, crouch: crouched || !!kneel, seated, armed, pistol, shot, reload, aiming: aimNow && !act, pitch: act ? 0 : pitch, detail }, adt);
     if (fine && u.hitAt && now - u.hitAt < 380) flinch(g, u.rig, Math.sin(Math.min(1, (now - u.hitAt) / 380) * Math.PI), u.hitSide);
     // (On a board, `ap` says whether they're kicking: rolling slowly, or speeding up.)
     const skateP = act === 'skate' && rv ? ((rv.sndSp ?? 0) < 8 && (rv.sndAcc ?? 0) > 0.3 ? 1 : 0) : 0;
@@ -1543,35 +1547,23 @@ function updateCharacterMesh(g, c, dt) {
     if (fine) chestAt(g, u.rig, u.aimPivot.position);
     else u.aimPivot.position.set(0, 1.3 - 0.36 * (crouched ? 1 : 0), 0);
     u.aimPivot.rotation.x = -Math.max(-1.1, Math.min(1.1, pitch));
-    // A rifle sits at the right shoulder (up to the eye when aiming). A pistol is held out in front in both
-    // hands: low and pointed down at the ground ahead when you're just carrying it, pushed out at eye
-    // height, arms near straight, when you aim or shoot.
-    const pistol = gunObj?.userData.archetype === 'sidearm';
-    // Running (not shooting) with a pistol: it's carried in the right hand by the chest, nose down,
-    // and the left arm pumps; walking, standing or shooting, both hands are on it.
-    const running = !still && !act && (u.rig?.gait === 'run' || u.rig?.gait === 'sprint') && (u.rig?.cur || '').match(/^(run_|sprint)/);
-    u.prK = (u.prK || 0) + ((pistol && armed && running && !aimNow ? 1 : 0) - (u.prK || 0)) * Math.min(1, adt * 10);
-    // And at a sprint, the gun put away: both arms pump.
-    u.spK = (u.spK || 0) + ((!gunObj && running && !seated && !c.downed && !c.sw && !c.boat ? 1 : 0) - (u.spK || 0)) * Math.min(1, adt * 10);
-    if (pistol) {
-      const bob = u.prK * 0.025 * Math.sin((u.rig?.phase || 0) * Math.PI * 4);   // (a bounce with each step)
-      u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.06 + 0.02 * u.aimK - 0.08 * u.prK, -0.2 + 0.36 * u.aimK + 0.08 * u.prK + bob, 0.36 + 0.16 * u.aimK - 0.16 * u.prK);   // (low ready a little out from the body, so the forearms show)
-    } else u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.17 + 0.07 * u.aimK, 0.17 * u.aimK, 0.26 - 0.02 * u.aimK);
-    // (Nose down at low ready: a pistol always, and the long gun of somebody in a camp who has no quarrel with you.)
-    u.gunTilt = pistol ? 0.55 * (1 - u.aimK) + 0.45 * u.prK : c.kind === 'local' && c.mood !== 2 ? 0.62 * (1 - u.aimK) : 0;
+    // A rifle sits at the right shoulder (up to the eye when aiming), both hands on it. A pistol goes in
+    // the right hand wherever the clips put it (see gunInHand); far off, out in front of the chest.
+    if (pistol) u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.06 + 0.02 * u.aimK, -0.2 + 0.36 * u.aimK, 0.36 + 0.16 * u.aimK);
+    else u.gunHome = (u.gunHome || new THREE.Vector3()).set(-0.17 + 0.07 * u.aimK, 0.17 * u.aimK, 0.26 - 0.02 * u.aimK);
+    // (Nose down at low ready: a pistol far off, and the long gun of somebody in a camp who has no quarrel with you.)
+    u.gunTilt = pistol ? 0.55 * (1 - u.aimK) : c.kind === 'local' && c.mood !== 2 ? 0.62 * (1 - u.aimK) : 0;
     // Hit: a flinch, the chest knocked back and twisted for a moment.
     if (c.hp != null) { if (u.lastHp != null && c.hp < u.lastHp - 0.5 && !c.dead) { u.hitAt = now; u.hitSide = Math.random() < 0.5 ? -1 : 1; } u.lastHp = c.hp; }
     gunPose(g, c, now, adt);
     if (acting) {
       // (posed by updateAction)
+    } else if (fine && armed && pistol && u.rig.pistolGrip) {
+      gunInHand(u.rig, u.gun, gunObj);
     } else if (fine && armed) {
       const mag = u.rlEnd && now < u.rlEnd && gunObj.userData.mag ? gunObj.userData.mag.getWorldPosition(new THREE.Vector3()) : null;
       const f = mag ? 1 - (u.rlEnd - now) / u.rlDur : 0;
-      const oneHand = u.prK > 0.5 && !mag;
-      handsOnGun(g, u.rig, gunObj, mag && f > 0.12 && f < 0.8 ? mag : null, oneHand);
-      if (oneHand) pumpArms(g, u.rig, Math.min(1, (u.prK - 0.5) * 2), 'left');
-    } else if (fine && u.spK > 0.01 && !onRide) {
-      pumpArms(g, u.rig, u.spK, 'both');
+      handsOnGun(g, u.rig, gunObj, mag && f > 0.12 && f < 0.8 ? mag : null);
     } else if (fine && onRide && c.seat === 0) {
       // Driving: both hands on the wheel, the bars or the reins (in the ride's own frame, so they
       // tilt and lean with it). The wheel turns a little with the steering.

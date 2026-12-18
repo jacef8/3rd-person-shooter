@@ -1,14 +1,17 @@
 // People: realistic rigged, skinned characters (Mixamo: three SWAT officers and three civilians)
-// driven by a full set of rifle animations (8-way walk, run and crouch-walk, sprint, aiming idle,
-// crouching idle). Every Mixamo character shares one skeleton, so the clips are loaded once and
-// drive anyone. See client/models/people/CREDITS.md and tools/build_people.mjs.
+// driven by two sets of clips: Quaternius's (an upright idle, walk, jog and sprint, a pistol at the
+// ready, aimed, fired and reloaded, crouching) and a rifle set (8-way walk, run and crouch-walk,
+// aiming and holding idles). Every Mixamo character shares one skeleton, so the clips are loaded once
+// and drive anyone. See client/models/people/CREDITS.md, tools/build_people.mjs and tools/build_ual.mjs.
 //
-// What plays: one locomotion clip at a time for the way the person is really moving (the nearest of
-// eight directions, the hips turned the last few degrees toward it), cross-faded as that changes,
-// all kept in step on one stride phase; walk, jog or sprint by speed; the crouching set when
-// crouched. Done here in code on top: looking up and down (the spine follows the aim), sitting in a
-// ride (the hips drop and the legs bend to keep the feet planted, by IK), and both hands on whatever
-// gun is held (arm IK to the grip and the handguard), so reloads and recoil move the hands too.
+// What plays, in three layers that each take a clip of their own: the legs (and hips) for the way the
+// person is really moving (walk, jog or sprint ahead, the same played backwards going back, a side-step
+// for straight sideways, the hips turned toward the diagonals), all kept in step on one stride phase;
+// the arms for what's in the hands (a rifle held or aimed, a pistol at the ready, aimed, fired or
+// reloaded, or swinging free with the stride); and the spine shared between the two. Done here in code
+// on top: looking up and down (the spine follows the aim), sitting in a ride (the hips drop and the
+// legs bend to keep the feet planted, by IK), both hands on a rifle (arm IK to the grip and the
+// handguard) and a pistol put in the hand that holds it.
 import * as THREE from 'three';
 import { GLTFLoader } from '/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from '/addons/utils/SkeletonUtils.js';
@@ -24,10 +27,21 @@ const clipsReady = load('anims').then((g) => { CLIPS = {}; for (const c of g.ani
 export function preloadPeople(list = ['swat1']) { for (const n of list) load(n).catch(() => {}); return clipsReady; }
 
 const DIRS = ['f', 'fl', 'l', 'bl', 'b', 'br', 'r', 'fr'];   // counter-clockwise from ahead, 45° apart
-const GAITS = ['walk', 'run', 'cwalk'];
-const IDLES = ['aim', 'hold', 'idle', 'crouch'];
-// Metres covered in one cycle of each gait's clip: the clip plays as fast as the person moves.
-const STRIDE = { walk: 2.0, run: 2.8, sprint: 3.8, cwalk: 2.0 };
+// Metres covered in one cycle of each gait's clip: the clip plays as fast as the person moves. (The
+// upright ones take a longer stride the faster you go, as a runner does, so the legs don't spin.)
+const STRIDE = { walk: () => 2.0, run: () => 2.8, cwalk: () => 2.0, u_walk: (s) => 1.5 + 0.1 * s, u_jog: (s) => 1.5 + 0.25 * s, u_sprint: (s) => 2.6 + 0.2 * s, u_cwalk: () => 1.6 };
+const LOCO = /^(walk_|run_|cwalk_|u_walk|u_jog|u_sprint|u_cwalk)/;   // clips kept on the stride phase
+// Which layer a bone's track belongs to: the legs (with the hips), the spine, or the arms (shoulders to
+// fingertips, the neck and the head).
+const layerOf = (track) => { const b = track.name.split('.')[0].replace(/^mixamorig:?/, '');
+  return /^(Hips|(Left|Right)(UpLeg|Leg|Foot|ToeBase|Toe_End))$/.test(b) ? 'leg' : /^Spine\d?$/.test(b) ? 'spine' : 'arm'; };
+const LAYERS = ['leg', 'spine', 'arm'];
+let PARTS = null;   // clip name -> { leg, spine, arm } clips (built once, shared by everyone)
+function parts(name) {
+  if (!PARTS) PARTS = {};
+  if (!PARTS[name] && CLIPS[name]) { const c = CLIPS[name]; PARTS[name] = Object.fromEntries(LAYERS.map((l) => [l, new THREE.AnimationClip(`${name}:${l}`, c.duration, c.tracks.filter((t) => layerOf(t) === l))])); }
+  return PARTS[name];
+}
 // The old bone names the rest of the game uses (slung guns hang off "Chest", the holster off "UpperLegR").
 const ALIAS = { Root: 'Hips', Body: 'Hips', Abdomen: 'Spine', Chest: 'Spine2', Neck: 'Neck', Head: 'Head',
   UpperLegL: 'LeftUpLeg', UpperLegR: 'RightUpLeg', LowerLegL: 'LeftLeg', LowerLegR: 'RightLeg', FootL: 'LeftFoot', FootR: 'RightFoot',
@@ -95,26 +109,21 @@ function setupRig(holder, model) {
   const B = {};
   model.traverse((o) => { if (o.isBone) B[o.name.replace(/^mixamorig:?/, '')] = o; });
   for (const [old, now] of Object.entries(ALIAS)) if (B[now]) B[old] = B[now];
-  // The bones this file moves by hand go back to their rest pose every frame before the clips play
-  // (a clip that doesn't key a bone would otherwise leave last frame's change on it to pile up).
+  // The bones this file moves by hand (their rest pose; see animatePerson).
   const rest = [];
   for (const n of ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm', 'LeftHand', 'RightHand'])
     if (B[n]) rest.push([B[n], B[n].position.clone(), B[n].quaternion.clone()]);
   const mixer = new THREE.AnimationMixer(model);
+  // One action per clip and layer, made when first wanted, playing only while it has weight.
   const acts = {};
-  const act = (name) => { const c = CLIPS[name]; if (!c) return; const a = mixer.clipAction(c); a.play(); a.timeScale = 0; a.setEffectiveWeight(0); acts[name] = a; };
-  for (const g of GAITS) for (const d of DIRS) act(`${g}_${d}`);
-  for (const n of [...IDLES, 'sprint']) act(n);
-  // The aiming pose from the waist up only: laid over a run when you shoot on the move, so the legs
-  // keep running while the chest squares up and the gun comes to the shoulder.
-  let upper = null;
-  if (CLIPS.aim) {
-    const tracks = CLIPS.aim.tracks.filter((t) => /Spine|Neck|Head|Shoulder|Arm|Hand/.test(t.name.split('.')[0]));
-    upper = mixer.clipAction(new THREE.AnimationClip('aimUpper', CLIPS.aim.duration, tracks));
-    upper.play(); upper.timeScale = 0; upper.setEffectiveWeight(0);
-  }
+  const actOf = (name, layer) => {
+    const key = `${name}:${layer}`;
+    if (!acts[key]) { const pc = parts(name); if (!pc) return null; const a = mixer.clipAction(pc[layer]); a.timeScale = 0; acts[key] = a; }
+    return acts[key];
+  };
+  const full = (name, on) => { for (const l of LAYERS) { const a = actOf(name, l); if (!a) continue; if (on) { a.play(); a.setEffectiveWeight(1); } else { a.setEffectiveWeight(0); a.stop(); } } };
   // Size: 1.78 m standing, the soles at y = 0.
-  acts.aim.setEffectiveWeight(1);
+  full('aim', true);
   mixer.update(0);
   holder.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(model, true);
@@ -131,10 +140,25 @@ function setupRig(holder, model) {
   // How each hand sits on a rifle pointing straight ahead (from the aiming clip), relative to the body.
   const rootQ = holder.getWorldQuaternion(new THREE.Quaternion()).invert();
   const hands = arms.map((a) => rootQ.clone().multiply(a.wrist.getWorldQuaternion(new THREE.Quaternion())));
-  acts.aim.setEffectiveWeight(0);
+  full('aim', false);
+  // How a pistol sits in the right hand: from the pistol-aiming clip, where it points straight ahead.
+  // (the gun's turn relative to the hand, and the middle of the palm in the hand's own space)
+  let pistolGrip = null;
+  if (CLIPS.u_paim) {
+    full('u_paim', true);
+    for (const [bone, p, q] of rest) { bone.position.copy(p); bone.quaternion.copy(q); }
+    mixer.update(0); holder.updateMatrixWorld(true);
+    const hand = B.RightHand, mid = B.RightHandMiddle1 || hand, idx = B.RightHandIndex1 || hand;
+    const q = hand.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(holder.getWorldQuaternion(new THREE.Quaternion()));
+    const palm = hand.getWorldPosition(V()).lerp(mid.getWorldPosition(V()), 0.6).lerp(idx.getWorldPosition(V()), 0.2);
+    pistolGrip = { q, at: hand.worldToLocal(palm) };
+    full('u_paim', false);
+  }
   for (const m of model.children) m.traverse((o) => { if (o.isSkinnedMesh) { o.computeBoundingSphere(); o.boundingSphere.radius *= 1.8; } });
-  const wristRest = arms.map((a) => rest.find(([bone]) => bone === a.wrist)?.[2] || a.wrist.quaternion.clone());
-  return { model, mixer, B, acts, upper, legs, arms, rest, hands, wristRest, t: Math.random() * 10, phase: 0, ck: 0, sk: 0, ak: 0, uk: 0, w: {}, skip: 0, cur: 'aim' };
+  for (const [bone, p, q] of rest) { bone.position.copy(p); bone.quaternion.copy(q); }
+  // The pose the clips gave last frame, before the hands and feet were moved by hand (see animatePerson).
+  const pre = rest.map(([bone, p, q]) => [bone, p.clone(), q.clone()]);
+  return { model, mixer, B, acts, actOf, legs, arms, pre, hands, pistolGrip, t: Math.random() * 10, phase: 0, ck: 0, sk: 0, ak: 0, w: { leg: {}, spine: {}, arm: {} }, skip: 0, cur: 'u_idle', gait: 'idle' };
 }
 
 /** Hang `obj` from a bone so it keeps the place it has now in the holder (anchors for slung guns). */
@@ -182,10 +206,12 @@ const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a
 
 /**
  * One frame for one person. `st`: { speed, fwd, side (m/s, along the facing and to its left),
- * crouch, seated, armed, pitch, detail (0 far … 1 near) }. Returns whether the fine work (IK) is on.
+ * crouch, seated, armed, pistol (the gun in the hands is a pistol), aiming, shot (seconds since the
+ * last shot, if lately), reload (0…1 through a reload, or below 0), pitch, detail (0 far … 1 near) }.
+ * Returns whether the fine work (IK) is on.
  */
 export function animatePerson(holder, rig, st, dt) {
-  const { acts, B } = rig;
+  const { B } = rig;
   // Far away: animate less often.
   rig.skip += dt;
   if (st.detail < 0.35 && rig.skip < 0.05) return st.detail >= 0.2;
@@ -196,7 +222,7 @@ export function animatePerson(holder, rig, st, dt) {
   rig.sk += ((st.seated ? 1 : 0) - rig.sk) * Math.min(1, dt * 14);
   rig.ak += ((st.armed ? 1 : 0) - rig.ak) * ease;
   const s = st.seated ? 0 : st.speed;
-  const moving = s > (rig.cur.includes('_') || rig.cur === 'sprint' ? 0.25 : 0.45);   // a little hysteresis on starting and stopping
+  const moving = s > (rig.gait !== 'idle' ? 0.25 : 0.45);   // a little hysteresis on starting and stopping
   // Which of the eight directions (a little hysteresis so it doesn't flicker on the lines between).
   const ang = Math.atan2(st.side, st.fwd), D = Math.PI / 4;
   if (moving) {
@@ -205,42 +231,70 @@ export function animatePerson(holder, rig, st, dt) {
     if (Math.abs(off) < D / 2 + 0.14) k = prev;
     rig.dir = k;
   }
-  const dir = rig.dir ?? 0;
-  // The hips turn the rest of the way toward where you're really going; the chest keeps facing the aim.
-  // Which clip: crouch-walk, walk, jog or sprint by speed; standing still, aiming or just holding.
+  const d = DIRS[rig.dir ?? 0];
   const crouch = st.crouch && !st.seated;
-  // (one switch point, with room either side, so a run starting or easing off changes clip once)
-  let gait = crouch ? 'cwalk' : s < (rig.gait === 'run' || rig.gait === 'sprint' ? 2.6 : 3.1) ? 'walk' : 'run';
-  // Straight ahead: a walk, then the rifle jog for a part-way push, then the upright run (the sprint
-  // clip at your pace) for the stick all the way and a sprint. So each pace looks like what it is.
-  const fast = s > (rig.gait === 'sprint' ? 5.0 : 5.6);
-  const want = !moving ? (crouch ? 'crouch' : !st.armed ? 'idle' : st.aiming ? 'aim' : 'hold')   // standing tall unless aiming or shooting
-    : gait === 'run' && fast && (DIRS[dir] === 'f' || DIRS[dir] === 'fl' || DIRS[dir] === 'fr') ? 'sprint' : `${gait}_${DIRS[dir]}`;
-  if (want === 'sprint') gait = 'sprint';
-  rig.gait = gait; rig.cur = want;
-  // (the run straight ahead also covers the diagonals ahead: the hips turn the whole way toward them)
-  const hipT = !moving ? 0 : want === 'sprint' ? Math.max(-0.85, Math.min(0.85, ang)) : Math.max(-0.5, Math.min(0.5, Math.atan2(Math.sin(ang - dir * D), Math.cos(ang - dir * D))));
+  const weapon = !st.armed ? null : st.pistol ? 'pistol' : 'rifle';
+  // ---- The legs: walk, jog or sprint by speed (one switch point each, with room either side, so a
+  // run starting or easing off changes clip once); ahead and on the diagonals ahead the upright clips
+  // with the hips turned toward the way you're going, going back the same played backwards, straight
+  // sideways a side-step; crouched, the crouching set.
+  const pace = s < (rig.pace >= 1 ? 2.6 : 3.1) ? 0 : s < (rig.pace >= 2 ? 5.0 : 5.6) ? 1 : 2;
+  let legs, rev = false, hipT = 0;
+  if (crouch) legs = moving ? `cwalk_${d}` : 'crouch';
+  else if (!moving) legs = 'u_idle';
+  else if (d === 'l' || d === 'r') legs = pace === 0 ? `walk_${d}` : `run_${d}`;
+  else { rev = d[0] === 'b'; legs = pace === 0 ? 'u_walk' : pace === 2 && !rev ? 'u_sprint' : 'u_jog'; }
+  if (moving) {
+    if (legs.startsWith('u_')) { const a = rev ? Math.atan2(Math.sin(ang - Math.PI), Math.cos(ang - Math.PI)) : ang; hipT = Math.max(-0.85, Math.min(0.85, a)); }
+    else hipT = Math.max(-0.5, Math.min(0.5, Math.atan2(Math.sin(ang - rig.dir * D), Math.cos(ang - rig.dir * D))));
+  }
+  rig.pace = pace; rig.cur = legs;
+  rig.gait = !moving ? 'idle' : crouch ? 'cwalk' : legs === 'u_sprint' ? 'sprint' : pace === 0 ? 'walk' : 'run';
   rig.hy = (rig.hy || 0) + (hipT - (rig.hy || 0)) * Math.min(1, dt * 8);
   // One stride phase for every locomotion clip, so changing direction or speed keeps the feet in step.
-  // (a longer stride the faster you go, as a runner's is)
-  if (moving) rig.phase = (rig.phase + dt * s / (gait === 'sprint' ? 2.9 + 0.17 * s : STRIDE[gait])) % 1;
-  const w = rig.w, fade = Math.min(1, dt * 9);
-  for (const [n, a] of Object.entries(acts)) {
-    const target = n === want ? 1 : 0;
-    const wn = w[n] = (w[n] ?? 0) + (target - (w[n] ?? 0)) * fade;
-    a.setEffectiveWeight(wn < 0.002 ? 0 : wn);
-    if (wn < 0.002) continue;
+  const stride = STRIDE[legs] || STRIDE[legs.split('_')[0]] || (() => 2);
+  if (moving) rig.phase = (rig.phase + dt * s / stride(s)) % 1;
+  // ---- The arms: what's in the hands. A rifle: held (moving, the rifle set's own carry for the way
+  // you're going) or at the shoulder; a pistol: at the ready, aimed, just fired or being reloaded;
+  // nothing: swinging free with the stride.
+  const tf = moving ? (pace === 0 ? 'walk' : 'run') + `_${d}` : null;   // the rifle set's clip for this way and pace
+  let arms, armT = null;
+  if (weapon === 'rifle') arms = st.aiming ? 'aim' : crouch ? (moving ? legs : 'crouch') : moving ? tf : 'hold';
+  else if (weapon === 'pistol') {
+    if (st.reload >= 0 && CLIPS.u_preload) { arms = 'u_preload'; armT = st.reload * CLIPS.u_preload.duration; }
+    else if (st.shot != null && CLIPS.u_pshoot && st.shot < CLIPS.u_pshoot.duration) { arms = 'u_pshoot'; armT = st.shot; }
+    else arms = st.aiming ? 'u_paim' : 'u_pidle';
+  } else arms = crouch ? (moving ? 'u_cwalk' : 'u_cidle') : !moving ? 'u_idle' : legs.startsWith('u_') ? legs : pace === 0 ? 'u_walk' : 'u_jog';
+  // ---- The spine: with the hands standing still; on the move, part with the legs (a runner leans);
+  // crouched, with the legs.
+  const spine = crouch ? { [legs]: 1 } : !moving || !weapon ? { [arms]: 1 } : weapon === 'rifle' && !st.aiming ? { [arms]: 1 } : { [arms]: 0.65, [legs]: 0.35 };
+  const want = { leg: { [legs]: 1 }, spine, arm: { [arms]: 1 } };
+  // The bones this file moves by hand go back to where the clips had them last frame before the clips
+  // play. (A bone left as the hand-work had it would have that piled on again; and the mixer only writes
+  // a bone whose clip value has changed since last frame, so going back to the rest pose instead would
+  // leave a held pose, the pistol aimed, say, at rest.)
+  for (const [bone, p, q] of rig.pre) { bone.position.copy(p); bone.quaternion.copy(q); }
+  const timeOf = (n, a) => {
     const dur = a.getClip().duration;
-    a.time = n.includes('_') || n === 'sprint' ? rig.phase * dur : rig.t % dur;
+    if (n === arms && armT != null) return Math.min(dur - 1e-3, armT);
+    if (LOCO.test(n)) return (n.startsWith('u_') && rev ? 1 - rig.phase : rig.phase) * dur;
+    return rig.t % dur;
+  };
+  for (const layer of LAYERS) {
+    const w = rig.w[layer], target = want[layer], fade = Math.min(1, dt * (layer === 'arm' && weapon === 'pistol' ? 16 : 9));
+    for (const n of Object.keys(target)) if (!(n in w)) w[n] = 0;
+    for (const n of Object.keys(w)) {
+      const wn = w[n] += ((target[n] || 0) - w[n]) * fade;
+      const a = rig.actOf(n, layer);
+      if (!a) { delete w[n]; continue; }
+      if (wn < 0.002 && !target[n]) { a.setEffectiveWeight(0); a.stop(); delete w[n]; continue; }
+      if (!a.isRunning()) a.play();
+      a.setEffectiveWeight(wn);
+      a.time = timeOf(n, a);
+    }
   }
-  // (Shooting on the move: the aiming pose over the top of the run, almost wholly; see setupRig.)
-  if (rig.upper) {
-    rig.uk += ((moving && st.aiming && st.armed && !crouch ? 1 : 0) - rig.uk) * Math.min(1, dt * 14);
-    rig.upper.setEffectiveWeight(rig.uk < 0.01 ? 0 : rig.uk * 19);
-    rig.upper.time = rig.t % rig.upper.getClip().duration;
-  }
-  for (const [bone, p, q] of rig.rest) { bone.position.copy(p); bone.quaternion.copy(q); }
   rig.mixer.update(0);
+  for (const [bone, p, q] of rig.pre) { p.copy(bone.position); q.copy(bone.quaternion); }
   holder.updateMatrixWorld(true);
   if (st.detail < 0.2) return false;   // a long way off: the clips are enough
 
@@ -280,7 +334,7 @@ export function chestAt(holder, rig, out) {
 
 /** Both hands onto the held gun: right on the grip, left on the handguard (or on `leftTo`, say the
  *  magazine during a reload). The clips already close the fingers round a rifle. */
-export function handsOnGun(holder, rig, gun, leftTo = null, oneHand = false) {
+export function handsOnGun(holder, rig, gun, leftTo = null) {
   if (!gun || rig.ak < 0.5 || !gun.userData.grip) return;
   gun.updateWorldMatrix(true, false);
   const right = V().set(-1, 0, 0).transformDirection(holder.matrixWorld), fwd = V().set(0, 0, 1).transformDirection(holder.matrixWorld);
@@ -298,37 +352,28 @@ export function handsOnGun(holder, rig, gun, leftTo = null, oneHand = false) {
   const out = pistol ? 1.1 : 0.6;
   ik2(R.up, R.lo, R.tip, grip, grip.clone().addScaledVector(right, out).addScaledVector(down, 0.8).addScaledVector(fwd, pistol ? -0.1 : -0.3));
   setWorldQuat(R.wrist, gq.clone().multiply(rig.hands[0]));
-  if (oneHand) return;   // (the other arm is the caller's: pumpArms)
   ik2(L.up, L.lo, L.tip, fore, fore.clone().addScaledVector(right, -(out + 0.1)).addScaledVector(down, 0.9));
   setWorldQuat(L.wrist, gq.clone().multiply(rig.hands[1]));
 }
-export const CURL = { r: 0, l: 0 };
-
 /**
- * Running with nothing in the hands (the gun put away at a sprint), or the free hand while a pistol is
- * carried in the other: the arms pump, bent at the elbow, each swinging forward with the opposite leg.
- * The swing is read off where the feet are, so it keeps in step with any clip. `k` blends it in (0…1);
- * `which`: 'both' or 'left'.
+ * A pistol in the right hand, where the clip has put the hand (at the ready, aimed, fired, reloaded):
+ * the gun's `joint` is moved so the grip sits in the palm, pointing the way the hand points.
  */
-export function pumpArms(holder, rig, k, which = 'both') {
-  if (k <= 0.01) return;
-  holder.updateMatrixWorld(true);
-  const right = V().set(-1, 0, 0).transformDirection(holder.matrixWorld), fwd = V().set(0, 0, 1).transformDirection(holder.matrixWorld), down = V().set(0, -1, 0);
-  const [LL, RL] = rig.legs;
-  const lead = LL.foot.getWorldPosition(V()).sub(RL.foot.getWorldPosition(V())).dot(fwd);   // + with the left foot ahead
-  const s = Math.max(-1, Math.min(1, lead / 0.65));
-  rig.arms.forEach((arm, i) => {
-    if (i === 0 && which !== 'both') return;
-    const side = i === 0 ? 1 : -1, sw = i === 0 ? s : -s;   // the right arm comes forward with the left foot
-    const sh = arm.up.getWorldPosition(V());
-    const fore = Math.max(0, sw), back = Math.max(0, -sw);
-    // Forward: up toward the chest and in a little; back: down by the hip, at the side.
-    const hand = sh.clone().addScaledVector(fwd, 0.1 + 0.3 * sw).addScaledVector(down, 0.42 - 0.16 * fore + 0.06 * back).addScaledVector(right, side * (0.06 - 0.1 * fore));
-    if (k < 1) hand.lerp(arm.lo.localToWorld(arm.tip.clone()), 1 - k);
-    const pole = sh.clone().addScaledVector(fwd, -0.7).addScaledVector(down, 0.5).addScaledVector(right, side * 0.35);
-    ik2(arm.up, arm.lo, arm.tip, hand, pole);
-    arm.wrist.quaternion.slerp(rig.wristRest[i], k); arm.wrist.updateMatrixWorld(true);   // (a straight wrist, not round a rifle)
-  });
+export function gunInHand(rig, joint, gun) {
+  const pg = rig.pistolGrip;
+  if (!pg || !gun?.userData.grip) return false;
+  const hand = rig.B.RightHand;
+  hand.updateWorldMatrix(true, false);
+  const q = hand.getWorldQuaternion(new THREE.Quaternion()).multiply(pg.q);   // how the gun should be turned
+  const palm = hand.localToWorld(pg.at.clone());
+  joint.updateWorldMatrix(true, true);
+  const inJoint = joint.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(gun.getWorldQuaternion(new THREE.Quaternion()));
+  setWorldQuat(joint, q.multiply(inJoint.invert()));
+  joint.updateWorldMatrix(false, true);
+  const jp = joint.getWorldPosition(V()).add(palm.sub(gun.localToWorld(gun.userData.grip.clone())));
+  joint.position.copy(joint.parent.worldToLocal(jp));
+  joint.updateWorldMatrix(false, true);
+  return true;
 }
 
 /** Taking a hit: the chest knocked back and twisted to one side (`k` 0…1…0 over the flinch). */
