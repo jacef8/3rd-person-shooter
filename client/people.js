@@ -1,12 +1,14 @@
 // People: realistic rigged, skinned characters (Mixamo: three SWAT officers and three civilians)
-// driven by two sets of clips: Quaternius's (an upright idle, walk, jog and sprint, a pistol at the
-// ready, aimed, fired and reloaded, crouching) and a rifle set (8-way walk, run and crouch-walk,
-// aiming and holding idles). Every Mixamo character shares one skeleton, so the clips are loaded once
-// and drive anyone. See client/models/people/CREDITS.md, tools/build_people.mjs and tools/build_ual.mjs.
+// driven by three sets of clips: Quaternius's (an upright idle, walk, jog and sprint, a pistol at the
+// ready, aimed, fired and reloaded, crouching), Mixamo's upright side-steps and crouch-walks, and a
+// rifle set (8-way walk, run and crouch-walk, aiming and holding idles). Every Mixamo character shares
+// one skeleton, so the clips are loaded once and drive anyone. See client/models/people/CREDITS.md,
+// tools/build_people.mjs, tools/build_ual.mjs and tools/build_mixamo.mjs.
 //
 // What plays, in three layers that each take a clip of their own: the legs (and hips) for the way the
 // person is really moving (walk, jog or sprint ahead, the same played backwards going back, a side-step
-// for straight sideways, the hips turned toward the diagonals), all kept in step on one stride phase;
+// walk or jog for straight sideways, the hips turned toward the diagonals; crouched, a crouch-walk and
+// crouched side-steps), all kept in step on one stride phase;
 // the arms for what's in the hands (a rifle held or aimed, a pistol at the ready, aimed, fired or
 // reloaded, or swinging free with the stride); and the spine shared between the two. Done here in code
 // on top: looking up and down (the spine follows the aim), sitting in a ride (the hips drop and the
@@ -29,8 +31,14 @@ export function preloadPeople(list = ['swat1']) { for (const n of list) load(n).
 const DIRS = ['f', 'fl', 'l', 'bl', 'b', 'br', 'r', 'fr'];   // counter-clockwise from ahead, 45° apart
 // Metres covered in one cycle of each gait's clip: the clip plays as fast as the person moves. (The
 // upright ones take a longer stride the faster you go, as a runner does, so the legs don't spin.)
-const STRIDE = { walk: () => 2.0, run: () => 2.8, cwalk: () => 2.0, u_walk: (s) => 1.5 + 0.1 * s, u_jog: (s) => 1.5 + 0.25 * s, u_sprint: (s) => 2.6 + 0.2 * s, u_cwalk: () => 1.6 };
-const LOCO = /^(walk_|run_|cwalk_|u_walk|u_jog|u_sprint|u_cwalk)/;   // clips kept on the stride phase
+const STRIDE = { walk: () => 2.0, run: () => 2.8, cwalk: () => 2.0, u_walk: (s) => 1.5 + 0.1 * s, u_jog: (s) => 1.5 + 0.25 * s, u_sprint: (s) => 2.6 + 0.2 * s, u_cwalk: () => 1.6,
+  m_swalk: () => 1.75, m_sjog: (s) => 2.4 + 0.1 * s, m_cwalk: (s) => 1.38 + 0.12 * s, m_csneak: (s) => 1.25 + 0.12 * s };
+const strideOf = (n) => STRIDE[n] || STRIDE[n.replace(/_[lrfb]{1,2}$/, '')] || (() => 2);
+const LOCO = /^(walk_|run_|cwalk_|u_walk|u_jog|u_sprint|u_cwalk|m_swalk|m_sjog|m_cwalk|m_csneak)/;   // clips kept on the stride phase
+const AHEAD = /^(u_walk|u_jog|u_sprint|u_cwalk|m_cwalk)$/;   // clips going straight ahead: played backwards to go back, the hips turned for the diagonals
+// The crouch-walk stands taller than the crouched side-steps: its hips go down this far (m), the knees
+// bending to keep the feet where they were, so every way you go crouched is at one height.
+const HIP_DROP = { m_cwalk: 0.09 };
 // Which layer a bone's track belongs to: the legs (with the hips), the spine, or the arms (shoulders to
 // fingertips, the neck and the head).
 const layerOf = (track) => { const b = track.name.split('.')[0].replace(/^mixamorig:?/, '');
@@ -196,6 +204,14 @@ function ik2(a, b, tipLocal, target, pole) {
   _t.copy(_a).addScaledVector(_d, dist);
   _x.subVectors(_c, _b).normalize(); _q.setFromUnitVectors(_x, _t.sub(_b).normalize()); turnWorld(b, _q);
 }
+/** Move the hips (and so everything above them) down by `drop` in the world. */
+function dropHips(hips, drop) {
+  hips.getWorldPosition(_a);
+  _b.copy(_a); _b.y -= drop;
+  hips.parent.worldToLocal(_b); hips.parent.worldToLocal(_a);
+  hips.position.add(_b.sub(_a));
+  hips.updateMatrixWorld(true);
+}
 /** Set a bone's world rotation. */
 function setWorldQuat(bone, q) {
   bone.parent.getWorldQuaternion(_pq);
@@ -239,35 +255,39 @@ export function animatePerson(holder, rig, st, dt) {
   // with the hips turned toward the way you're going, going back the same played backwards, straight
   // sideways a side-step; crouched, the crouching set.
   const pace = s < (rig.pace >= 1 ? 2.6 : 3.1) ? 0 : s < (rig.pace >= 2 ? 5.0 : 5.6) ? 1 : 2;
+  const side = d === 'l' || d === 'r';
   let legs, rev = false, hipT = 0;
-  if (crouch) legs = moving ? `cwalk_${d}` : 'crouch';
-  else if (!moving) legs = 'u_idle';
-  else if (d === 'l' || d === 'r') legs = pace === 0 ? `walk_${d}` : `run_${d}`;
+  if (crouch) {
+    if (!moving) legs = weapon ? 'crouch' : 'u_cidle';   // with a gun, down on one knee
+    else if (side) legs = `m_csneak_${d}`;
+    else { rev = d[0] === 'b'; legs = 'm_cwalk'; }
+    if (!CLIPS[legs]) { legs = moving ? `cwalk_${d}` : 'crouch'; rev = false; }   // (an older clip file)
+  } else if (!moving) legs = 'u_idle';
+  else if (side) { legs = pace === 0 ? `m_swalk_${d}` : `m_sjog_${d}`; if (!CLIPS[legs]) legs = pace === 0 ? `walk_${d}` : `run_${d}`; }
   else { rev = d[0] === 'b'; legs = pace === 0 ? 'u_walk' : pace === 2 && !rev ? 'u_sprint' : 'u_jog'; }
   if (moving) {
-    if (legs.startsWith('u_')) { const a = rev ? Math.atan2(Math.sin(ang - Math.PI), Math.cos(ang - Math.PI)) : ang; hipT = Math.max(-0.85, Math.min(0.85, a)); }
+    if (AHEAD.test(legs)) { const a = rev ? Math.atan2(Math.sin(ang - Math.PI), Math.cos(ang - Math.PI)) : ang; hipT = Math.max(-0.85, Math.min(0.85, a)); }
     else hipT = Math.max(-0.5, Math.min(0.5, Math.atan2(Math.sin(ang - rig.dir * D), Math.cos(ang - rig.dir * D))));
   }
   rig.pace = pace; rig.cur = legs;
   rig.gait = !moving ? 'idle' : crouch ? 'cwalk' : legs === 'u_sprint' ? 'sprint' : pace === 0 ? 'walk' : 'run';
   rig.hy = (rig.hy || 0) + (hipT - (rig.hy || 0)) * Math.min(1, dt * 8);
   // One stride phase for every locomotion clip, so changing direction or speed keeps the feet in step.
-  const stride = STRIDE[legs] || STRIDE[legs.split('_')[0]] || (() => 2);
-  if (moving) rig.phase = (rig.phase + dt * s / stride(s)) % 1;
+  if (moving) rig.phase = (rig.phase + dt * s / strideOf(legs)(s)) % 1;
   // ---- The arms: what's in the hands. A rifle: held (moving, the rifle set's own carry for the way
   // you're going) or at the shoulder; a pistol: at the ready, aimed, just fired or being reloaded;
   // nothing: swinging free with the stride.
   const tf = moving ? (pace === 0 ? 'walk' : 'run') + `_${d}` : null;   // the rifle set's clip for this way and pace
   let arms, armT = null;
-  if (weapon === 'rifle') arms = st.aiming ? 'aim' : crouch ? (moving ? legs : 'crouch') : moving ? tf : 'hold';
+  if (weapon === 'rifle') arms = st.aiming ? 'aim' : crouch ? (moving ? `cwalk_${d}` : 'crouch') : moving ? tf : 'hold';
   else if (weapon === 'pistol') {
     if (st.reload >= 0 && CLIPS.u_preload) { arms = 'u_preload'; armT = st.reload * CLIPS.u_preload.duration; }
     else if (st.shot != null && CLIPS.u_pshoot && st.shot < CLIPS.u_pshoot.duration) { arms = 'u_pshoot'; armT = st.shot; }
     else arms = st.aiming ? 'u_paim' : 'u_pidle';
-  } else arms = crouch ? (moving ? 'u_cwalk' : 'u_cidle') : !moving ? 'u_idle' : legs.startsWith('u_') ? legs : pace === 0 ? 'u_walk' : 'u_jog';
+  } else arms = crouch ? (moving ? 'u_cwalk' : 'u_cidle') : !moving ? 'u_idle' : /^(u_|m_s)/.test(legs) ? legs : pace === 0 ? 'u_walk' : 'u_jog';
   // ---- The spine: with the hands standing still; on the move, part with the legs (a runner leans);
   // crouched, with the legs.
-  const spine = crouch ? { [legs]: 1 } : !moving || !weapon ? { [arms]: 1 } : weapon === 'rifle' && !st.aiming ? { [arms]: 1 } : { [arms]: 0.65, [legs]: 0.35 };
+  const spine = crouch ? (weapon && moving ? { [legs]: 0.5, [arms]: 0.5 } : { [legs]: 1 }) : !moving || !weapon ? { [arms]: 1 } : weapon === 'rifle' && !st.aiming ? { [arms]: 1 } : { [arms]: 0.65, [legs]: 0.35 };
   const want = { leg: { [legs]: 1 }, spine, arm: { [arms]: 1 } };
   // The bones this file moves by hand go back to where the clips had them last frame before the clips
   // play. (A bone left as the hand-work had it would have that piled on again; and the mixer only writes
@@ -277,7 +297,7 @@ export function animatePerson(holder, rig, st, dt) {
   const timeOf = (n, a) => {
     const dur = a.getClip().duration;
     if (n === arms && armT != null) return Math.min(dur - 1e-3, armT);
-    if (LOCO.test(n)) return (n.startsWith('u_') && rev ? 1 - rig.phase : rig.phase) * dur;
+    if (LOCO.test(n)) return (rev && AHEAD.test(n) ? 1 - rig.phase : rig.phase) * dur;
     return rig.t % dur;
   };
   for (const layer of LAYERS) {
@@ -305,15 +325,22 @@ export function animatePerson(holder, rig, st, dt) {
   }
   const right = _x.set(-1, 0, 0).transformDirection(holder.matrixWorld).clone();
   const fwd = V().set(0, 0, 1).transformDirection(holder.matrixWorld);
+  // Crouching: every clip at one height (see HIP_DROP), the feet kept where the clip put them.
+  let lower = 0;
+  for (const n in rig.w.leg) if (HIP_DROP[n]) lower += HIP_DROP[n] * rig.w.leg[n];
+  if (lower > 0.004 && rig.sk < 0.01) {
+    const feet = rig.legs.map((lg) => [lg.foot.getWorldPosition(V()), lg.foot.getWorldQuaternion(new THREE.Quaternion())]);
+    dropHips(B.Hips, lower);
+    const ahead = V().copy(fwd).applyAxisAngle(_up, rig.hy);
+    rig.legs.forEach((lg, i) => {
+      ik2(lg.up, lg.lo, lg.tip, feet[i][0], lg.lo.getWorldPosition(V()).addScaledVector(ahead, 1.2));
+      setWorldQuat(lg.foot, feet[i][1]);
+    });
+  }
   // Sitting in a ride: the hips drop, the feet go forward, the legs bend to suit.
   if (rig.sk > 0.01) {
     const drop = 0.42 * rig.sk;
-    const hips = B.Hips;
-    hips.getWorldPosition(_a);
-    _b.copy(_a); _b.y -= drop;
-    hips.parent.worldToLocal(_b); hips.parent.worldToLocal(_a);
-    hips.position.add(_b.sub(_a));
-    hips.updateMatrixWorld(true);
+    dropHips(B.Hips, drop);
     for (const lg of rig.legs) {
       const foot = lg.foot.getWorldPosition(V()).addScaledVector(fwd, 0.42 * rig.sk); foot.y += 0.05 * rig.sk + drop;
       const knee = lg.lo.getWorldPosition(V()).addScaledVector(fwd, 1.6); knee.y += 0.6;
