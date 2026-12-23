@@ -494,9 +494,14 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
   // alone it washed the whole view white whenever you faced it. Squeezed in brightness only, so it
   // stays blue right up to the sun; the sun's own disc (far brighter) still shines and glows. (z: richness.)
   sky.material.uniforms.uSkyLook = { value: new THREE.Vector3(0.5, 0.75, 1.2) };
-  sky.material.fragmentShader = sky.material.fragmentShader.replace('uniform float time;', 'uniform float time;\nuniform vec3 uSkyLook;').replace('gl_FragColor = vec4( texColor, 1.0 );', `vec3 skyC = max( texColor, 0.0 ) * uSkyLook.x;
+  // The evening sky (client/daynight.js): gold low down, brightest round the sun, to a dusty blue overhead.
+  Object.assign(sky.material.uniforms, { uEve: { value: 0 }, uEveLow: { value: new THREE.Color(0xf2b27c) }, uEveHigh: { value: new THREE.Color(0x6f86ad) } });
+  sky.material.fragmentShader = sky.material.fragmentShader.replace('uniform float time;', 'uniform float time;\nuniform vec3 uSkyLook, uEveLow, uEveHigh;\nuniform float uEve;').replace('gl_FragColor = vec4( texColor, 1.0 );', `vec3 skyC = max( texColor, 0.0 ) * uSkyLook.x;
 			float skyL = dot( skyC, vec3( 0.2126, 0.7152, 0.0722 ) );
 			skyC = max( mix( vec3( skyL ), skyC, uSkyLook.z ), 0.0 ) / ( 1.0 + min( skyL, 6.0 ) * uSkyLook.y );
+			float eveSun = max( cosTheta, 0.0 );
+			vec3 eveC = mix( uEveLow * ( 0.72 + 0.55 * eveSun * eveSun ), uEveHigh, smoothstep( 0.0, 0.62, direction.y ) );
+			skyC = mix( skyC, eveC * ( 0.82 + 0.5 * min( dot( skyC, vec3( 0.2126, 0.7152, 0.0722 ) ), 1.0 ) ), uEve );
 			gl_FragColor = vec4( min( skyC, vec3( 8.0 ) ), 1.0 );`);
   Object.assign(sky.material.uniforms.turbidity, { value: 3.2 });
   Object.assign(sky.material.uniforms.rayleigh, { value: 1.35 });
