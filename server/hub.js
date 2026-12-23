@@ -22,6 +22,8 @@ import { WebSocketServer } from 'ws';
 import { serveStatic } from './static.js';
 import { cleanEdits } from '../shared/edits.js';
 import webpush from 'web-push';
+import { safeUrlPath, applySecurityHeaders, sendStatus, serveFavicon, clientIp, makeLimiter } from './http.js';
+import { loadSave, writeSaveSync } from './saves.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8080);
@@ -59,11 +61,17 @@ const worldById = new Map(WORLDS.map((w) => [w.id, w]));
 let stopping = false;
 function startWorld(w) {
   const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], {
-    env: { ...process.env, PORT: String(w.port), DATA_FILE: w.file, WORLD_ID: String(w.id), WORLD_NAME: w.name },
+    env: { ...process.env, PORT: String(w.port), DATA_FILE: w.file, WORLD_ID: String(w.id), WORLD_NAME: w.name, HUB_AUTH: '1', WORLD_CAP: String(WORLD_CAP) },
     stdio: ['ignore', 'pipe', 'inherit', 'ipc'],   // the IPC channel lets a world notice if the hub dies
   });
   w.proc = proc;
   w.startedAt = Date.now();
+  proc.on('message', (m) => {
+    if (m?.t !== 'who') return;
+    const tok = typeof m.token === 'string' ? m.token : '';
+    const a = hub.accounts[tok];
+    try { proc.send({ t: 'who', id: m.id, ok: !!a, name: a ? a.name : null }); } catch { /* world already gone */ }
+  });
   proc.stdout.on('data', (d) => {
     const text = String(d);
     if (text.includes('Deadzone server')) w.up = true;
@@ -92,7 +100,9 @@ setInterval(pollWorlds, 3000);
 
 // ---------------------------------------------------------------- accounts and friends
 function loadHub() {
-  try { return JSON.parse(fs.readFileSync(HUB_FILE, 'utf8')); } catch { return { accounts: {} }; }
+  const loaded = loadSave(HUB_FILE);
+  if (loaded.db) return loaded.db;
+  return { accounts: {} };
 }
 const hub = loadHub();
 hub.accounts ??= {};
@@ -100,10 +110,14 @@ let hubDirty = false;
 function saveHub() {
   if (!hubDirty) return;
   hubDirty = false;
-  fs.mkdirSync(path.dirname(HUB_FILE), { recursive: true });
-  fs.writeFileSync(HUB_FILE + '.tmp', JSON.stringify(hub));
-  fs.renameSync(HUB_FILE + '.tmp', HUB_FILE);
+  writeSaveSync(HUB_FILE, hub);
 }
+const MAX_ACCOUNTS = Number(process.env.MAX_ACCOUNTS || 20000);
+const registerLimitIp = makeLimiter({ windowMs: 60 * 60_000, max: Number(process.env.REGISTER_PER_IP || 20) });
+const linkLimitIp = makeLimiter({ windowMs: 10 * 60_000, max: Number(process.env.LINK_TRIES_PER_IP || 8) });
+const linkLimitName = makeLimiter({ windowMs: 10 * 60_000, max: Number(process.env.LINK_TRIES_PER_NAME || 8) });
+const HUB_CONN_CAP = Number(process.env.HUB_CONN_CAP || 400);
+const WORLD_CONN_CAP = Number(process.env.WORLD_CONN_CAP || WORLD_CAP + 20);
 setInterval(saveHub, 5000);
 const touch = () => { hubDirty = true; };
 const byName = (name) => Object.entries(hub.accounts).find(([, a]) => a.name.toLowerCase() === String(name).toLowerCase()) || null;
@@ -144,6 +158,8 @@ function pushAll() { for (const t of sockets.keys()) push(t); }
 function register(ws, token, raw) {
   const name = cleanName(raw);
   if (name.length < 3) return send(ws, { t: 'error', text: 'Callsigns need at least 3 letters or numbers' });
+  if (Object.keys(hub.accounts).length >= MAX_ACCOUNTS) return send(ws, { t: 'error', text: 'This lobby is full. Try again later.' });
+  if (!registerLimitIp.allow(ws.ip)) return send(ws, { t: 'error', text: 'Too many new callsigns from this network. Try again later.' });
   const taken = byName(name);
   if (taken && taken[0] !== token) return send(ws, { t: 'error', text: `${name} is taken — pick another callsign` });
   // Keep the browser's existing token if it has one, so its characters in the worlds carry over.
@@ -181,20 +197,25 @@ function attach(ws, token) {
 // and type your callsign and the code on the new one. Codes last ten minutes and work once.
 const linkCodes = new Map();   // code -> { token, expires }
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // no 0/O or 1/I to mix up
+const LINK_TTL_MS = Number(process.env.LINK_TTL_MS || 3 * 60_000);
+const LINK_LEN = 8;
 function linkCode(token) {
   const now = Date.now();
   for (const [c, l] of linkCodes) if (l.expires < now || l.token === token) linkCodes.delete(c);
   let code;
-  do code = Array.from(crypto.randomBytes(6), (b) => CODE_CHARS[b % CODE_CHARS.length]).join(''); while (linkCodes.has(code));
-  linkCodes.set(code, { token, expires: now + 10 * 60_000 });
-  sendTo(token, { t: 'linkCode', code, expires: now + 10 * 60_000 });
+  do code = Array.from(crypto.randomBytes(LINK_LEN), (b) => CODE_CHARS[b % CODE_CHARS.length]).join(''); while (linkCodes.has(code));
+  linkCodes.set(code, { token, expires: now + LINK_TTL_MS });
+  sendTo(token, { t: 'linkCode', code, expires: now + LINK_TTL_MS });
 }
 function linkDevice(ws, name, code) {
   ws.linkTries = (ws.linkTries || 0) + 1;
-  if (ws.linkTries > 5) return send(ws, { t: 'error', text: 'Too many tries. Reload the page and ask for a new code.' });
+  const cleaned = cleanName(name).toLowerCase();
+  if (ws.linkTries > 5 || !linkLimitIp.allow(ws.ip) || !linkLimitName.allow(cleaned || 'unknown')) {
+    return send(ws, { t: 'error', text: 'Too many tries. Reload the page and ask for a new code.' });
+  }
   const l = linkCodes.get(String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, ''));
   const acc = l && l.expires > Date.now() && hub.accounts[l.token];
-  if (!acc || acc.name.toLowerCase() !== cleanName(name).toLowerCase()) return send(ws, { t: 'error', text: "That callsign and code don't match. Codes last ten minutes." });
+  if (!acc || acc.name.toLowerCase() !== cleaned) return send(ws, { t: 'error', text: "That callsign and code don't match. Codes last a few minutes." });
   for (const [c, x] of linkCodes) if (x.token === l.token) linkCodes.delete(c);
   attach(ws, l.token);
 }
@@ -274,8 +295,15 @@ function search(token, q) {
 }
 
 const hubWss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 });
-hubWss.on('connection', (ws) => {
+hubWss.on('connection', (ws, req) => {
+  ws.ip = clientIp(req || { headers: {}, socket: {} });
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  ws.msgN = 0; ws.msgAt = Date.now();
   ws.on('message', (raw) => {
+    const now = Date.now();
+    if (now - ws.msgAt > 1000) { ws.msgAt = now; ws.msgN = 0; }
+    if (++ws.msgN > 30) return;
     let m;
     try { m = JSON.parse(raw); } catch { return; }
     if (!ws.token) {
@@ -337,7 +365,7 @@ const editorOk = (req) => {
   const key = process.env.EDITOR_KEY || '', got = String(req.headers['x-editor-key'] || '');
   return key.length >= 12 && got.length === key.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(key));
 };
-const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+const json = (res, code, body) => { applySecurityHeaders(res); res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
 /** Ask the first world something (its answer has the same `t`), or `fallback` if it can't say. */
 function askWorld(msg, fallback, waitMs = 2500) {
   const w = WORLDS[0];
@@ -377,14 +405,23 @@ async function gmapApi(req, res, url) {
   }
   const f = GMAP_FILES[name];
   if (!f) return json(res, 404, { error: 'No such file' });
+  if (gmapHttpCache.has(name)) {
+    const hit = gmapHttpCache.get(name);
+    applySecurityHeaders(res);
+    res.writeHead(200, { 'Content-Type': f[1], ...(f[2] ? { 'Content-Encoding': 'gzip' } : {}), 'Cache-Control': 'public, max-age=60', 'Content-Length': hit.length });
+    return res.end(hit);
+  }
   const ans = await askWorld({ t: 'gmap' }, null, 120000);
   if (!ans?.dir) return json(res, 503, { error: ans?.error || 'World not ready' });
   fs.readFile(path.join(ans.dir, f[0]), (err, buf) => {
     if (err) return json(res, 500, { error: 'Missing' });
-    res.writeHead(200, { 'Content-Type': f[1], ...(f[2] ? { 'Content-Encoding': 'gzip' } : {}), 'Cache-Control': 'no-cache', 'Content-Length': buf.length });
+    gmapHttpCache.set(name, buf);
+    applySecurityHeaders(res);
+    res.writeHead(200, { 'Content-Type': f[1], ...(f[2] ? { 'Content-Encoding': 'gzip' } : {}), 'Cache-Control': 'public, max-age=60', 'Content-Length': buf.length });
     res.end(buf);
   });
 }
+const gmapHttpCache = new Map();
 async function editorApi(req, res, url) {
   if (!process.env.EDITOR_KEY) return json(res, 404, { error: 'The map editor is switched off on this server (no EDITOR_KEY).' });
   if (!editorOk(req)) return json(res, 403, { error: 'Wrong editor key' });
@@ -421,7 +458,14 @@ async function editorApi(req, res, url) {
 }
 
 const handler = (req, res) => {
-  const url = decodeURIComponent((req.url || '/').split('?')[0]);
+  applySecurityHeaders(res);
+  const url = safeUrlPath(req.url);
+  if (url == null) return sendStatus(res, 400, 'Bad request');
+  if (url === '/health') {
+    const worlds = WORLDS.map((w) => ({ id: w.id, name: w.name, up: !!w.up, online: w.online }));
+    return json(res, 200, { ok: true, hub: true, uptime: Math.round(process.uptime()), worlds });
+  }
+  if (serveFavicon(req, res, url)) return;
   if (url.startsWith('/gmap/')) { gmapApi(req, res, url).catch((e) => { console.error('Godot map:', e); json(res, 500, { error: 'Map error' }); }); return; }
   if (url.startsWith('/api/editor/')) { editorApi(req, res, url).catch((e) => { console.error('Map editor:', e); json(res, 500, { error: 'Editor error' }); }); return; }
   if (url === '/worlds') {
@@ -434,6 +478,7 @@ const handler = (req, res) => {
 const TLS = process.env.TLS_CERT && process.env.TLS_KEY ? { cert: fs.readFileSync(process.env.TLS_CERT), key: fs.readFileSync(process.env.TLS_KEY) } : null;
 const server = TLS ? https.createServer(TLS, handler) : http.createServer(handler);
 
+let worldProxies = 0;
 server.on('upgrade', (req, socket, head) => {
   const url = req.url || '/';
   const m = url.match(/^\/world\/(\d+)/);
@@ -441,36 +486,63 @@ server.on('upgrade', (req, socket, head) => {
     // Pass the game connection straight through to the world's server.
     const w = worldById.get(Number(m[1]));
     if (!w || !w.up) { socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n'); return; }
+    if (w.online >= WORLD_CAP || worldProxies >= WORLD_CONN_CAP * WORLDS.length) {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+      return;
+    }
+    worldProxies++;
     const up = net.connect(w.port, '127.0.0.1', () => {
       let h = `${req.method} / HTTP/1.1\r\n`;
-      for (let i = 0; i < req.rawHeaders.length; i += 2) h += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
+      const skip = new Set(['x-forwarded-for', 'x-real-ip']);
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        if (skip.has(String(req.rawHeaders[i]).toLowerCase())) continue;
+        h += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
+      }
+      h += `X-Forwarded-For: ${clientIp(req)}\r\n`;
       up.write(h + '\r\n');
       if (head?.length) up.write(head);
       up.pipe(socket);
       socket.pipe(up);
     });
-    up.on('error', () => socket.destroy());
-    socket.on('error', () => up.destroy());
+    let gone = false;
+    const drop = () => { if (gone) return; gone = true; worldProxies = Math.max(0, worldProxies - 1); };
+    up.on('error', () => { drop(); socket.destroy(); });
+    socket.on('error', () => { drop(); up.destroy(); });
+    up.on('close', drop);
+    socket.on('close', drop);
     return;
   }
-  if (url.startsWith('/hub')) return hubWss.handleUpgrade(req, socket, head, (ws) => hubWss.emit('connection', ws, req));
+  if (url.startsWith('/hub')) {
+    if (hubWss.clients.size >= HUB_CONN_CAP) { socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n'); return; }
+    return hubWss.handleUpgrade(req, socket, head, (ws) => hubWss.emit('connection', ws, req));
+  }
   socket.destroy();
 });
 
+setInterval(() => {
+  for (const ws of hubWss.clients) {
+    if (ws.isAlive === false) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    try { ws.ping(); } catch { /* already closing */ }
+  }
+}, 30000).unref();
+
 server.listen(PORT, () => console.log(`Deadzone hub on ${TLS ? 'https' : 'http'}://localhost:${PORT}  (${WORLDS.length} worlds: ${WORLDS.map((w) => w.name).join(', ')})`));
 
-// Redeploys: let every world save, then exit cleanly.
-for (const sig of ['SIGTERM', 'SIGINT']) {
-  process.once(sig, () => {
-    stopping = true;
-    hubDirty = true;
-    try { saveHub(); } catch (e) { console.error('Hub save failed:', e); }
-    const alive = WORLDS.filter((w) => w.proc && w.proc.exitCode === null);
-    for (const w of alive) w.proc.kill('SIGTERM');
-    let left = alive.length;
-    const done = () => { console.log(`Hub shut down (${sig})`); process.exit(0); };
-    if (!left) done();
-    for (const w of alive) w.proc.once('exit', () => { if (--left === 0) done(); });
-    setTimeout(done, 8000).unref();
-  });
+function flushAndStop(sig, code = 0) {
+  if (stopping) return;
+  stopping = true;
+  hubDirty = true;
+  try { saveHub(); } catch (e) { console.error('Hub save failed:', e); }
+  const alive = WORLDS.filter((w) => w.proc && w.proc.exitCode === null);
+  for (const w of alive) w.proc.kill('SIGTERM');
+  let left = alive.length;
+  const done = () => { console.log(`Hub shut down (${sig})`); process.exit(code); };
+  if (!left) done();
+  for (const w of alive) w.proc.once('exit', () => { if (--left === 0) done(); });
+  setTimeout(done, 8000).unref();
 }
+// Redeploys: let every world save, then exit cleanly.
+for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => flushAndStop(sig, 0));
+process.on('uncaughtException', (e) => { console.error('uncaughtException', e); flushAndStop('uncaughtException', 1); });
+process.on('unhandledRejection', (e) => { console.error('unhandledRejection', e); flushAndStop('unhandledRejection', 1); });

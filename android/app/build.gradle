@@ -5,6 +5,10 @@ plugins {
 }
 
 def build = Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+def keystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: findProperty('ANDROID_KEYSTORE_PASSWORD')
+def keyPassword = System.getenv('ANDROID_KEY_PASSWORD') ?: findProperty('ANDROID_KEY_PASSWORD') ?: keystorePassword
+def keyAliasName = System.getenv('ANDROID_KEY_ALIAS') ?: findProperty('ANDROID_KEY_ALIAS') ?: 'deadzone'
+def storeFilePath = System.getenv('ANDROID_KEYSTORE_FILE') ?: findProperty('ANDROID_KEYSTORE_FILE') ?: '../deadzone-test.keystore'
 
 android {
     namespace 'com.deadzone.game'
@@ -16,20 +20,26 @@ android {
         versionCode build
         versionName "0.1.${build}"
     }
-    // A test signing key kept with the code, so every new build installs over the last one.
-    // (Fine for testing with friends; a store release would use a private key instead.)
+    // Release signing comes from the environment or local gradle properties, never from source.
+    // Debug builds use the SDK debug keystore. If no release password is set, release falls back
+    // to debug signing so local and CI builds still produce an installable APK.
     signingConfigs {
-        test {
-            storeFile file('../deadzone-test.keystore')
-            storePassword 'deadzone'
-            keyAlias 'deadzone'
-            keyPassword 'deadzone'
+        release {
+            if (keystorePassword) {
+                storeFile file(storeFilePath)
+                storePassword keystorePassword
+                keyAlias keyAliasName
+                keyPassword keyPassword
+            }
         }
     }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
-            signingConfig signingConfigs.test
+            signingConfig keystorePassword ? signingConfigs.release : signingConfigs.debug
         }
     }
     compileOptions {

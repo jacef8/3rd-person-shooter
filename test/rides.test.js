@@ -155,14 +155,18 @@ test('the county fills with rides; find one, hotwire it, drive it, get out; it s
     assert.ok(!a.msgs.some((m) => m.t === 'boatFix'), 'no corrections on a clear road');
     // Too fast is held to its top speed.
     a.send({ t: 'state', x: 0, z: 0, yaw: r.yaw, pitch: 0, boat: { x: car.x + fx * 60, z: car.z + fz * 60, yaw: r.yaw } });
-    await a.got((m) => m.t === 'boatFix');
+    const fix = await a.got((m) => m.t === 'boatFix');
+    await until(() => {
+      const v = a.snap?.boats?.find((q) => q.id === id);
+      return v && Math.hypot(v.x - fix.x, v.z - fix.z) < 2;
+    });
 
     // Get out: standing beside it, and it's still ours to come back to.
     a.send({ t: 'interact' });
-    await until(() => a.you && !a.you.boat);
-    const parked = a.snap.boats.find((v) => v.id === id);
+    await until(() => a.you && !a.you.boat && a.correct);
+    const parked = await until(() => a.snap?.boats?.find((v) => v.id === id));
     const me = a.correct;
-    assert.ok(Math.hypot(me.x - parked.x, me.z - parked.z) < 6, 'beside the car');
+    assert.ok(me && Math.hypot(me.x - parked.x, me.z - parked.z) < 6, 'beside the car');
     assert.equal(parked.mine, 1);
 
     // Someone else can't just get in: they have to hotwire it, and we hear about it.

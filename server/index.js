@@ -6,8 +6,7 @@
 // - Interest management: each player only receives what's within ~320 m of them, and AI only runs
 //   near players, which is what lets one server host a PUBG-sized map.
 
-import { withCounty } from '../shared/county.js';
-import { withEdits, placement } from '../shared/edits.js';
+import { placement } from '../shared/edits.js';
 import { SITES, findSites } from '../shared/sites.js';
 import { project } from '../shared/geography.js';
 import { cleanLook } from '../shared/looks.js';
@@ -16,18 +15,23 @@ import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { packMap, natureTiles } from './gmap.js';
+import { natureTiles } from './gmap.js';
+import { Worker } from 'node:worker_threads';
+import { loadWorldMap } from './loadmap.js';
+import { safeUrlPath, applySecurityHeaders, sendStatus, serveFavicon, clientIp, makeLimiter } from './http.js';
+import { loadSave, writeSaveSync, writeSaveAsync } from './saves.js';
+import { pushEndpointOk } from './pushhosts.js';
 import { initNav, navTick, route as navRoute, navStats, navDirty } from './nav.js';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { biomeName, DEEP_WATER, parseElevation, parseLandcover, COVER, RELIEF } from '../shared/terrain.js';
+import { biomeName, DEEP_WATER, COVER, RELIEF } from '../shared/terrain.js';
 import zlib from 'node:zlib';
 import { serveStatic } from './static.js';
 import webpush from 'web-push';
 import { BOATS, RIDES, RIDE_RULES, floats, seatPos, isLand, riderFeet, rideSolids } from '../shared/boats.js';
 import {
-  SpatialGrid, generateMap, mapChecksum, moveWithCollision, standAt, platformTop, HOME_KINDS, VEHICLE_TYPES, resolveCircle, rayAgainstBoxes, throwPath, rayBox, rayHitBox, insideBuilding, characterBounds,
+  SpatialGrid, mapChecksum, moveWithCollision, standAt, platformTop, HOME_KINDS, VEHICLE_TYPES, resolveCircle, rayAgainstBoxes, throwPath, rayBox, rayHitBox, insideBuilding, characterBounds,
   PLAYER_RADIUS, STAND_EYE, CROUCH_EYE, PRONE_EYE, PRONE_SPEED, SPRINT_SPEED, INTERACT_RANGE, DEFAULT_WORLD_SIZE,
   JUMP_V, JUMP_G, blocksAt, circleOverlapsBox, boxOverlapsBox, climbAhead, climbVy, CLIMB, LADDER, ladderAt, drawMs, SWIM_Y, SWIM, maxDive,
 } from '../shared/world.js';
@@ -60,19 +64,24 @@ const WORLD_SIZE = Number(process.env.WORLD_SIZE || DEFAULT_WORLD_SIZE);
 const DATA_FILE = process.env.DATA_FILE || path.join(ROOT, 'data', 'world.json');
 const WORLD_ID = Number(process.env.WORLD_ID || 1);
 const WORLD_NAME = process.env.WORLD_NAME || 'Bristol';
+const WORLD_CAP = Number(process.env.WORLD_CAP || 100);
+const HUB_AUTH = process.env.HUB_AUTH === '1';
+const MAX_CHARACTERS = Number(process.env.MAX_CHARACTERS || 20000);
+const CONN_CAP = Number(process.env.WORLD_CONN_CAP || WORLD_CAP + 20);
+const MSG_PER_SEC = Number(process.env.MSG_PER_SEC || 120);
+const SNAP_BACKPRESSURE = Number(process.env.SNAP_BACKPRESSURE || 256 * 1024);
+const newCharLimitIp = makeLimiter({ windowMs: 60 * 60_000, max: Number(process.env.NEW_CHAR_PER_IP || 30) });
 const TICK_HZ = 20;
 const SNAPSHOT_EVERY = 2;              // 10 Hz
 const INTEREST = 320;                  // metres: what each client is told about
 const AMBIENT_BOTS = Number(process.env.BOTS ?? COMBAT.bots.ambient ?? 6);   // roaming rogues kept around each active player (in squads)
 const BOT_ACTIVE_RANGE = 450;
-// Testing kit, for the developer's own test character only (the player named KIT_NAME; set
-// DEV_KIT=0 to turn it off altogether): one of every gun and armor, flares, charges, tools, top
-// level (every scope, part, paint and grenade unlocked), plenty of cash and materials, a bigger
-// backpack, and the gunsmith anywhere. It refills on every join and respawn. Everyone else starts
-// the normal way.
-const DEV_KIT = process.env.DEV_KIT !== '0';
-const KIT_NAME = (process.env.DEV_KIT_NAME || 'jaceisabadman').toLowerCase();
-const kitPlayer = (p) => DEV_KIT && !!p && !p.isBot && String(p.name || '').toLowerCase().replace(/\s+/g, '') === KIT_NAME;
+// Testing kit: opt-in with DEV_KIT=1 and a secret login token in DEV_KIT_TOKEN. Off by default.
+// One of every gun and armor, flares, charges, tools, top level, plenty of cash and materials, a
+// bigger backpack, and the gunsmith anywhere. It refills on every join and respawn.
+const DEV_KIT = process.env.DEV_KIT === '1';
+const DEV_KIT_TOKEN = String(process.env.DEV_KIT_TOKEN || '');
+const kitPlayer = (p) => DEV_KIT && DEV_KIT_TOKEN.length >= 16 && !!p && !p.isBot && p.token === DEV_KIT_TOKEN;
 const packSize = (p) => (kitPlayer(p) ? 80 : COMBAT.packSize);
 const DOOR_HP = Number(process.env.DOOR_HP || COMBAT.doorHp);
 const LOOT_RESPAWN_MS = ACTIVITIES.loot.respawnMs;
@@ -93,20 +102,8 @@ const SUPPLY_EVERY_MS = Number(process.env.SUPPLY_EVERY_MS || ACTIVITIES.supplyD
 const SUPPLY_FALL_MS = Number(process.env.SUPPLY_FALL_MS || ACTIVITIES.supplyDrop.fallMs);
 
 // Real-world data (tools/import_real_world.py): real ground elevation, and every real building and road as a map object.
-const REAL_DIR = process.env.REAL_DATA_DIR || path.join(ROOT, 'data', 'real');
+const { map, REAL_DIR, realFiles, MERGED, EDITS, REAL_INFO } = loadWorldMap({ seed: SEED, worldSize: WORLD_SIZE, dataFile: DATA_FILE });
 const readReal = (name) => { try { return JSON.parse(fs.readFileSync(path.join(REAL_DIR, name), 'utf8')); } catch { return null; } };
-const readElevation = () => { try { return parseElevation(zlib.gunzipSync(fs.readFileSync(path.join(REAL_DIR, 'elevation.bin.gz')))); } catch { return null; } };
-const readLandcover = () => { try { return parseLandcover(zlib.gunzipSync(fs.readFileSync(path.join(REAL_DIR, 'landcover.bin.gz')))); } catch { return null; } };
-const realFiles = process.env.REAL_DATA === '0' ? {} : { structures: readReal('structures.json'), roads: readReal('roads.json'), elevation: readElevation(), landcover: readLandcover(), infrastructure: readReal('infrastructure.json') };
-const COUNTY = process.env.REAL_DATA === '0' || process.env.COUNTY_DATA === '0' ? null : readReal('county.json');   // Liberty County's own GIS (shared/county.js)
-const MERGED = withCounty({ structures: realFiles.structures?.rows, roads: realFiles.roads?.rows, elevation: realFiles.elevation, landcover: realFiles.landcover, infrastructure: realFiles.infrastructure }, COUNTY);
-// Hand fixes from the map editor (client/editor.html, saved by the hub beside the world's save):
-// read once at start, so the world and everyone in it are built from the same ones.
-const EDITS_FILE = process.env.MAP_EDITS_FILE || path.join(path.dirname(DATA_FILE), 'map-edits.json');
-const EDITS = (() => { if (process.env.REAL_DATA === '0') return null; try { const e = JSON.parse(fs.readFileSync(EDITS_FILE, 'utf8')); return e?.b && Object.keys(e.b).length ? e : null; } catch { return null; } })();
-const map = generateMap(SEED, WORLD_SIZE, withEdits(MERGED, EDITS));
-// Clients fetch the same files so they generate the identical world.
-const REAL_INFO = (realFiles.structures || realFiles.roads || realFiles.elevation) ? { ...(EDITS ? { edits: EDITS } : {}), county: !!COUNTY, structures: !!realFiles.structures, roads: !!realFiles.roads, elevation: !!realFiles.elevation, landcover: !!realFiles.landcover, infrastructure: !!realFiles.infrastructure } : null;
 const grid = map.grid;
 const terrain = map.terrain;
 /** Look something up by a key a client sent: only the table's own entries count (never 'constructor'
@@ -136,18 +133,23 @@ const freshHouse = () => ({ owner: null, ownerName: null, doorHp: DOOR_HP, doorO
 function freshDb() {
   return { characters: {}, houses: Object.fromEntries(map.houses.map((h) => [h.id, freshHouse()])), bags: [], structures: [] };
 }
+function freshWorld() {
+  return { seed: SEED, version: DB_VERSION, size: WORLD_SIZE, ...freshDb() };
+}
+function compatibleSave(db) {
+  return db.seed === SEED && db.version === DB_VERSION && db.size === WORLD_SIZE;
+}
 function loadDb() {
-  try {
-    const db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    if (db.seed !== SEED || db.version !== DB_VERSION || db.size !== WORLD_SIZE) {
-      // Starting fresh: the old save is kept beside the new one (world.json.v12.bak), just in case.
-      try { const bak = `${DATA_FILE}.v${db.version}.bak`; if (!fs.existsSync(bak)) { fs.copyFileSync(DATA_FILE, bak); console.log(`Old save (version ${db.version}) kept as ${path.basename(bak)}; starting a fresh world`); } } catch { /* read-only: nothing to keep */ }
-      throw new Error('incompatible save');
-    }
-    return db;
-  } catch {
-    return { seed: SEED, version: DB_VERSION, size: WORLD_SIZE, ...freshDb() };
+  const loaded = loadSave(DATA_FILE, { validate: compatibleSave });
+  if (loaded.missing) return freshWorld();
+  if (loaded.incompatible) {
+    const db = loaded.db;
+    // Starting fresh: the old save is kept beside the new one (world.json.v12.bak), just in case.
+    try { const bak = `${DATA_FILE}.v${db.version}.bak`; if (!fs.existsSync(bak)) { fs.copyFileSync(DATA_FILE, bak); console.log(`Old save (version ${db.version}) kept as ${path.basename(bak)}; starting a fresh world`); } } catch { /* read-only: nothing to keep */ }
+    return freshWorld();
   }
+  if (loaded.db) return loaded.db;
+  return freshWorld();
 }
 const db = loadDb();
 Object.assign(db, { seed: SEED, version: DB_VERSION, size: WORLD_SIZE });
@@ -208,7 +210,18 @@ function moveWithEdits() {
 }
 // The map editor (via the hub) asks which buildings are someone's stash house (so they aren't taken out),
 // which of its fixes the world couldn't build, and whether a building would stand where it's being put.
+const pendingWho = new Map();
+function askHubWho(token) {
+  if (!process.send) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const id = crypto.randomBytes(4).toString('hex');
+    const t = setTimeout(() => { pendingWho.delete(id); resolve(null); }, 2500);
+    pendingWho.set(id, (m) => { clearTimeout(t); resolve(m); });
+    try { process.send({ t: 'who', id, token }); } catch { clearTimeout(t); pendingWho.delete(id); resolve(null); }
+  });
+}
 if (process.send) process.on('message', (m) => {
+  if (m?.t === 'who' && m.id && pendingWho.has(m.id)) { const fn = pendingWho.get(m.id); pendingWho.delete(m.id); fn(m); return; }
   if (m?.t === 'claims') {
     const out = [];
     for (const st of structs.values()) if (PIECES[st.type].claim && st.building != null && map.buildings[st.building]?.si != null) out.push([map.buildings[st.building].si, st.ownerName || '']);
@@ -236,23 +249,22 @@ async function gchunkFile(cx, cz) {
   return file;
 }
 let gmapReady = null;
-// (Packed only when a Godot client first asks: packing takes the world ~16 s, and done at start-up it
-// froze the game for everyone joining just after an update.)
+// (Packed only when a Godot client first asks: packing takes ~16 s. It runs on a worker thread so
+// the 20 Hz game loop keeps ticking.)
 function gmapFiles() {
-  gmapReady ??= new Promise((resolve, reject) => setImmediate(() => {
-    try {
-      const t0 = Date.now(), dir = path.join(os.tmpdir(), `deadzone-gmap-${WORLD_ID}-${MAP_SUM}`);
-      if (!fs.existsSync(path.join(dir, 'meta.json.gz'))) {
-        const pk = packMap(map, { seed: SEED, sum: String(MAP_SUM) });
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(path.join(dir, 'heights.d16.gz'), pk.heights);
-        fs.writeFileSync(path.join(dir, 'colors.rgb.gz'), pk.colors);
-        fs.writeFileSync(path.join(dir, 'meta.json.gz'), zlib.gzipSync(JSON.stringify(pk.meta), { level: 9 }));
-        console.log(`Godot map packed in ${Date.now() - t0} ms`);
-      }
-      resolve(dir);
-    } catch (e) { gmapReady = null; reject(e); }
-  }));
+  gmapReady ??= new Promise((resolve, reject) => {
+    const dir = path.join(os.tmpdir(), `deadzone-gmap-${WORLD_ID}-${MAP_SUM}`);
+    if (fs.existsSync(path.join(dir, 'meta.json.gz'))) return resolve(dir);
+    const worker = new Worker(new URL('./gmap-worker.js', import.meta.url), {
+      workerData: { dir, seed: SEED, worldSize: WORLD_SIZE, dataFile: DATA_FILE, mapSum: MAP_SUM },
+    });
+    worker.on('message', (m) => {
+      if (m?.ok) { if (m.ms) console.log(`Godot map packed in ${m.ms} ms`); resolve(dir); }
+      else { gmapReady = null; reject(new Error(m?.error || 'pack failed')); }
+    });
+    worker.on('error', (e) => { gmapReady = null; reject(e); });
+    worker.on('exit', (code) => { if (code !== 0 && gmapReady) { /* message handler already settled or will */ } });
+  });
   return gmapReady;
 }
 /** Would the world build building `si` where the editor's putting it? The same tests the world makes
@@ -323,15 +335,23 @@ function remapHouseClaims(d) {
   d.houses = out;
   if (moved || lost) console.log(`Stash house claims matched to the map: ${moved} moved to their new numbers, ${lost} set aside (home gone)`);
 }
-function saveDb() {
+function snapshotDb() {
   // Where each claimed home stands, so its claim survives a change to the map (see remapHouseClaims).
   for (const h of map.houses) { const st = db.houses[h.id]; if (st?.owner) st.at = [Math.round(h.x * 10) / 10, Math.round(h.z * 10) / 10, h.kind]; }
   for (const p of players.values()) { persistCharacter(p); db.lastSeen[p.token] = Date.now(); }
   db.crews = Object.fromEntries([...squads.values()].map((s) => [s.id, { ...s, officers: [...s.officers], members: [...s.members] }]));
-  fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-  const tmp = DATA_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db));
-  fs.renameSync(tmp, DATA_FILE);
+  return JSON.stringify(db);
+}
+function saveDb() {
+  writeSaveSync(DATA_FILE, snapshotDb());
+}
+let saving = false;
+async function saveDbAsync() {
+  if (saving) return;
+  saving = true;
+  try { await writeSaveAsync(DATA_FILE, snapshotDb()); }
+  catch (e) { console.error('World save failed:', e); }
+  finally { saving = false; }
 }
 
 // ---------------------------------------------------------------- runtime state
@@ -1013,7 +1033,7 @@ function pushTo(token, text, force = false) {
 }
 function pushSubscribe(p, msg) {
   const sub = msg.sub;
-  if (!sub || typeof sub.endpoint !== 'string' || sub.endpoint.length > 1000 || !/^https:\/\//.test(sub.endpoint)) return;
+  if (!sub || typeof sub.endpoint !== 'string' || !pushEndpointOk(sub.endpoint)) return;
   if (typeof sub.keys?.p256dh !== 'string' || typeof sub.keys?.auth !== 'string' || sub.keys.p256dh.length > 200 || sub.keys.auth.length > 100) return;
   db.pushSubs ??= {};
   const list = (db.pushSubs[p.token] || []).filter((q) => q.endpoint !== sub.endpoint);
@@ -6417,9 +6437,19 @@ function flyOut(e, caller, now, inZone) {
 }
 
 // ---------------------------------------------------------------- connection handling
-function handleJoin(ws, msg) {
-  const name = String(msg.name || 'Agent').replace(/[^\w \-]/g, '').slice(0, 16) || 'Agent';
+async function handleJoin(ws, msg) {
+  if (ws.player || ws.joining) return;
+  ws.joining = true;
+  let name = String(msg.name || 'Agent').replace(/[^\w \-]/g, '').slice(0, 16) || 'Agent';
   let token = typeof msg.token === 'string' && /^[a-f0-9]{32}$/.test(msg.token) ? msg.token : null;
+  if (HUB_AUTH) {
+    if (!token) { ws.joining = false; try { ws.close(4001, 'Sign in at the lobby first'); } catch { /* closed */ } return; }
+    const ident = await askHubWho(token);
+    if (!ident?.ok || !ident.name) { ws.joining = false; try { ws.close(4001, 'Sign in at the lobby first'); } catch { /* closed */ } return; }
+    name = String(ident.name).replace(/[^\w \-]/g, '').slice(0, 16) || name;
+  }
+  const reconnect = token && [...players.values()].some((o) => o.token === token);
+  if (!reconnect && players.size >= WORLD_CAP) { ws.joining = false; try { ws.close(4003, 'World full'); } catch { /* closed */ } return; }
   // Already in the world (another tab, or left standing after quitting mid-fight): this takes the
   // character over, carrying on exactly as it was — downed stays downed, a fight stays a fight.
   let carry = null;
@@ -6430,10 +6460,13 @@ function handleJoin(ws, msg) {
     endTradesOf(other);
   }
   if (!token || !db.characters[token]) {
+    if (Object.keys(db.characters).length >= MAX_CHARACTERS) { ws.joining = false; try { ws.close(4003, 'World full'); } catch { /* closed */ } return; }
+    if (!newCharLimitIp.allow(ws.ip)) { ws.joining = false; try { ws.close(4008, 'Too many new characters from this network'); } catch { /* closed */ } return; }
     token = token || crypto.randomBytes(16).toString('hex');
     db.characters[token] = newCharacter(name);
   }
   const c = db.characters[token];
+  c.name = name;
   const p = {
     id: uid('p'), ws, token, ...structuredClone(c), name,
     crouch: false, aiming: false, speed: 0, lastShot: 0, reloadUntil: 0, lastMove: Date.now(), aliveMs: 0,
@@ -6465,6 +6498,7 @@ function handleJoin(ws, msg) {
       squadAction(p, { action: 'accept' });
     } else if (!host) toast(p, `${tk.fromName} has left this world — find them on your friends list`);
   }
+  ws.joining = false;
   send(ws, {
     t: 'welcome', id: p.id, token, pushKey: process.env.VAPID_PUBLIC_KEY || null, world: WORLD_ID, worldName: WORLD_NAME, seed: SEED, size: WORLD_SIZE, mapSum: MAP_SUM, real: REAL_INFO, houseId: p.houseId,
     x: p.x, z: p.z, yaw: p.yaw, felled: [...map.felled], packSize: packSize(p), devKit: kitPlayer(p), doorBase: DOOR_HP, testRides: TEST_RIDES,
@@ -6676,12 +6710,19 @@ const STATIC = [
   ['/', path.join(ROOT, 'client')],
 ];
 const handler = (req, res) => {
-  const url = decodeURIComponent((req.url || '/').split('?')[0]);
+  applySecurityHeaders(res);
+  const url = safeUrlPath(req.url);
+  if (url == null) return sendStatus(res, 400, 'Bad request');
+  if (serveFavicon(req, res, url)) return;
   // Who's playing, for the lobby (the hub polls this; it isn't exposed publicly through the hub).
   if (url === '/status') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     const avg = tickMs.length ? tickMs.reduce((a, b) => a + b, 0) / tickMs.length : 0;
     return res.end(JSON.stringify({ world: WORLD_ID, name: WORLD_NAME, online: players.size, names: [...players.values()].map((p) => p.name), tickMs: +avg.toFixed(2), tickMaxMs: +Math.max(0, ...tickMs).toFixed(2), budgetMs: 1000 / TICK_HZ, nav: NAV_ON ? { tiles: navStats.built, routes: navStats.routes, misses: navStats.misses, tileMs: +(navStats.buildMs / Math.max(1, navStats.built)).toFixed(1) } : null }));
+  }
+  if (url === '/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({ ok: true, world: WORLD_ID, name: WORLD_NAME, online: players.size, cap: WORLD_CAP }));
   }
   if (serveStatic(req, res, url, STATIC)) return;
   res.writeHead(404); res.end('Not found');
@@ -6689,8 +6730,18 @@ const handler = (req, res) => {
 const server = TLS ? https.createServer(TLS, handler) : http.createServer(handler);
 
 const wss = new WebSocketServer({ server, maxPayload: 16 * 1024 });
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  if (wss.clients.size > CONN_CAP) { try { ws.close(4003, 'World full'); } catch { /* closed */ } return; }
+  ws.ip = clientIp(req || { headers: {}, socket: {} });
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  ws.msgAllow = 250; ws.msgAt = Date.now();
   ws.on('message', (raw, isBinary) => {
+    const now = Date.now();
+    ws.msgAllow = Math.min(250, (ws.msgAllow ?? 250) + ((now - ws.msgAt) / 1000) * MSG_PER_SEC);
+    ws.msgAt = now;
+    if (ws.msgAllow < 1) return;
+    ws.msgAllow -= 1;
     // One bad message must never take the whole world down with it.
     if (isBinary) { try { relayVoice(ws.player, raw); } catch (e) { console.error('Voice relay failed:', e); } return; }
     try { onMessage(ws, raw); } catch (e) { console.error(`Message from ${ws.player?.name || 'a new connection'} failed:`, e); }
@@ -6700,7 +6751,7 @@ wss.on('connection', (ws) => {
     try { msg = JSON.parse(raw); } catch { return; }
     if (!msg || typeof msg !== 'object') return;
     const p = ws.player;
-    if (!p) { if (msg.t === 'join') handleJoin(ws, msg); return; }
+    if (!p) { if (msg.t === 'join') handleJoin(ws, msg).catch((e) => { console.error('Join failed:', e); try { ws.close(1011, 'Join failed'); } catch { /* closed */ } }); return; }
     if (msg.t !== 'state') { p.lastActive = Date.now(); clampSecured(p); }   // doing anything counts as being active
     // Stunned: nothing but talking to your crew until it wears off.
     if (isStunned(p) && !p.dead && !p.downed && !['state', 'squad', 'leaderboard', 'closeContainer', 'dev'].includes(msg.t)) return;
@@ -7044,7 +7095,7 @@ function worldTick() {
       ...actionView(p, now),   // doing something that takes a while (client/actions.js poses it)
     }]));
     for (const v of views.values()) Object.defineProperty(v, 'json', { value: JSON.stringify(v) });   // not enumerable: never encoded twice
-    for (const r of players.values()) if (r.ws.readyState === 1) r.ws.send(snapshotFor(r, views, now));
+    for (const r of players.values()) if (r.ws.readyState === 1 && r.ws.bufferedAmount <= SNAP_BACKPRESSURE) r.ws.send(snapshotFor(r, views, now));
   }
   for (const p of players.values()) if (p.dirty) { p.dirty = false; send(p.ws, privateState(p)); }
   tickMs.push(performance.now() - t0);
@@ -7052,21 +7103,30 @@ function worldTick() {
   tick++;
 }
 
-const saver = setInterval(saveDb, Number(process.env.SAVE_EVERY_MS || 10_000));
+const saver = setInterval(() => { saveDbAsync(); }, Number(process.env.SAVE_EVERY_MS || 10_000));
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) { try { ws.terminate(); } catch { /* gone */ } continue; }
+    ws.isAlive = false;
+    try { ws.ping(); } catch { /* already closing */ }
+  }
+}, 30000).unref();
+let shuttingDown = false;
+function flushAndExit(sig, code = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try { saveDb(); } catch (e) { console.error('Save on shutdown failed:', e); }
+  console.log(`Saved the world and shut down (${sig})`);
+  process.exit(code);
+}
 // Run by the hub: if the hub goes away (even killed outright), save and stop too.
 if (process.send) process.on('disconnect', () => { try { saveDb(); } catch { /* best effort */ } process.exit(0); });
 // Hosting platforms stop the old server with SIGTERM on every redeploy: save the world and exit
 // cleanly, so nothing is lost and the platform doesn't report a crash.
-for (const sig of ['SIGTERM', 'SIGINT']) {
-  process.once(sig, () => {
-    try { saveDb(); } catch (e) { console.error('Save on shutdown failed:', e); }
-    console.log(`Saved the world and shut down (${sig})`);
-    process.exit(0);
-  });
-}
-function shutdown() { clearInterval(loop); clearInterval(saver); saveDb(); process.exit(0); }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => flushAndExit(sig, 0));
+process.on('uncaughtException', (e) => { console.error('uncaughtException', e); flushAndExit('uncaughtException', 1); });
+process.on('unhandledRejection', (e) => { console.error('unhandledRejection', e); flushAndExit('unhandledRejection', 1); });
+function shutdown() { clearInterval(loop); clearInterval(saver); flushAndExit('shutdown', 0); }
 
 refillLoot(Date.now());
 server.listen(PORT, () => console.log(`Deadzone server on ${TLS ? 'https' : 'http'}://localhost:${PORT}  (seed ${SEED}, ${(WORLD_SIZE / 1609.344).toFixed(1)} × ${(WORLD_SIZE / 1609.344).toFixed(1)} mi world at 1:1, ${map.towns.length} towns, ${map.real.structures ? `${map.real.structures} real buildings, ` : ''}${map.real.roads ? `${map.real.roads} real roads, ` : ''}${map.houses.length} stash houses, ${map.lootSpawns.length} loot spots, ${map.contacts.length} contacts)`));

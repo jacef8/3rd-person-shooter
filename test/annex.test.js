@@ -103,7 +103,10 @@ test('the Annex: sealed, opens on its clock, crates only for a crew with the cod
   await a.since(n, (m) => m.t === 'hack' && m.kind === 'annexcrate');
   const done = await a.since(n, (m) => m.t === 'hack' && m.done);
   assert.match(done.text, /Annex crate open/);
-  const hot = await until(() => a.you?.inv?.pack?.filter((i) => i.hot === 'annex'));
+  const hot = await until(() => {
+    const h = a.you?.inv?.pack?.filter((i) => i.hot === 'annex');
+    return h?.length === 3 ? h : null;
+  });
   assert.equal(hot.length, 3, 'a gun, armor and a strongbox');
   assert.ok(hot.some((i) => /Annex armory/.test(i.name)));
   await b.since(0, (m) => m.t === 'alert' && /Hot loot carrier \(Keyholder\)/.test(m.text));

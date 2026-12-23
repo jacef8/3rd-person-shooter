@@ -1,6 +1,6 @@
-// The testing kit (DEV_KIT): the developer's own test character (named "jaceisabadman") gets one of
+// The testing kit (DEV_KIT=1 plus DEV_KIT_TOKEN): the login token in DEV_KIT_TOKEN gets one of
 // every gun and armor, flares, charges, tools, every unlock, and can change scopes away from home; it
-// refills after a respawn. Anyone else starts the normal way.
+// refills after a respawn. Anyone else starts the normal way. The kit is off unless both are set.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -21,7 +21,8 @@ async function until(fn, ms = 15000) {
 test('testing kit: every gun, armor, flare, charge and tool, every unlock, gunsmith anywhere; refills on respawn', async (t) => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dzkit-')), 'w.json');
   const port = 29600 + Math.floor(Math.random() * 300);
-  const proc = spawn(process.execPath, ['server/index.js'], { env: { ...process.env, PORT: port, DATA_FILE: file, BOTS: '0', ALLOW_DEV: '1', REAL_DATA: '0', DEV_KIT: '1' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  const KIT = 'ab'.repeat(16);
+  const proc = spawn(process.execPath, ['server/index.js'], { env: { ...process.env, PORT: port, DATA_FILE: file, BOTS: '0', ALLOW_DEV: '1', REAL_DATA: '0', DEV_KIT: '1', DEV_KIT_TOKEN: KIT }, stdio: ['ignore', 'pipe', 'inherit'] });
   t.after(() => proc.kill('SIGKILL'));
   await new Promise((r) => proc.stdout.on('data', (d) => { if (String(d).includes('Deadzone server')) r(); }));
   const ws = new WebSocket(`ws://localhost:${port}`);
@@ -41,7 +42,7 @@ test('testing kit: every gun, armor, flare, charge and tool, every unlock, gunsm
   assert.ok(levelFromXp(plainYou.xp) < 3 && plainYou.wood < 50, 'a new player starts at the bottom');
   plain.close();
 
-  send({ t: 'join', name: 'JaceIsABadMan' });
+  send({ t: 'join', name: 'JaceIsABadMan', token: KIT });
   await until(() => you && welcome);
   assert.equal(welcome.devKit, true);
   assert.ok(welcome.packSize >= 30);
