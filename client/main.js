@@ -2771,12 +2771,15 @@ $('storySkip').onclick = closeStory;
 function updateHud() {
   const me = state.me;
   if (!me) return;
+  const touchHud = document.body.classList.contains('touchui');
   $('hpbar').style.width = `${(me.hp / me.maxHp) * 100}%`;
-  $('hptext').textContent = `${Math.ceil(me.hp)} / ${me.maxHp}`;
+  $('hptext').textContent = touchHud ? `${Math.ceil(me.hp)}` : `${Math.ceil(me.hp)} / ${me.maxHp}`;
   $('armorbar').style.width = me.maxArmor ? `${(me.armor / me.maxArmor) * 100}%` : '0%';
-  $('armortext').textContent = me.maxArmor ? `ARMOR ${Math.ceil(me.armor)} / ${me.maxArmor}` : 'NO ARMOR';
+  $('armortext').textContent = me.maxArmor ? (touchHud ? `${Math.ceil(me.armor)}` : `ARMOR ${Math.ceil(me.armor)} / ${me.maxArmor}`) : (touchHud ? 'ARMOR' : 'NO ARMOR');
   $('foodbar').style.width = `${(me.food / (me.foodMax || 100)) * 100}%`;
-  $('foodtext').textContent = `FOOD ${me.food}${me.food < HOMESTEAD.hunger.noRegenBelow ? ' · HUNGRY (H to eat)' : ''}`;
+  $('foodtext').textContent = touchHud
+    ? `FOOD ${me.food}${me.food < HOMESTEAD.hunger.noRegenBelow ? ' · HUNGRY' : ''}`
+    : `FOOD ${me.food}${me.food < HOMESTEAD.hunger.noRegenBelow ? ' · HUNGRY (H to eat)' : ''}`;
   $('foodbar').parentElement.classList.toggle('low', me.food < HOMESTEAD.hunger.noRegenBelow);
   const w = me.inv[me.active];
   $('wname').textContent = me.taserOut ? 'Stun gun' : w ? `${w.name}${w.parts?.muzzle === 'suppressor' ? ' · suppressed' : ''}` : 'Unarmed';
@@ -2872,6 +2875,15 @@ const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 // Tap (or click) a gun in the weapon strip to take it in hand.
 $('minimap').addEventListener('click', () => doAction('map'));
 $('wslots').addEventListener('pointerdown', (e) => { const sl = e.target.closest('[data-slot]')?.dataset.slot; if (sl && state.me?.inv[sl]) { e.stopPropagation(); send({ t: 'weapon', slot: sl }); } });
+$('weapon').addEventListener('pointerdown', (e) => {
+  if (!document.body.classList.contains('touchui') || e.target.closest('[data-slot]')) return;
+  const me = state.me; if (!me) return;
+  const slots = ['primary', 'primary2', 'secondary'].filter((sl) => me.inv[sl]);
+  if (slots.length < 2) return;
+  e.stopPropagation();
+  const i = Math.max(0, slots.indexOf(me.active));
+  send({ t: 'weapon', slot: slots[(i + 1) % slots.length] });
+});
 function equippedFor(item) {
   const inv = state.me.inv;
   if (item.kind === 'armor') return inv.armor;
@@ -3022,6 +3034,9 @@ function buildInvColumns() {
   // ---- what you have on: the three guns (with their parts) and armor
   const you = $('youCol'); you.innerHTML = '';
   you.append(head('Equipped'));
+  const loXp = xpForLevel(me.level), hiXp = xpForLevel(me.level + 1);
+  const xpLine = me.level >= MAX_LEVEL ? 'Max level' : `${me.xp - loXp} / ${hiXp - loXp} XP to level ${me.level + 1}`;
+  you.append(Object.assign(document.createElement('div'), { className: 'invxp', textContent: `Level ${me.level} · ${xpLine}` }));
   for (const slot of ['primary', 'primary2', 'secondary', 'armor']) {
     const it = inv[slot], label = SLOT_LABEL[slot];
     you.append(Object.assign(document.createElement('div'), { className: 'slothead', textContent: label }));
@@ -4525,6 +4540,12 @@ function voiceSettings() {
   if (tset.voiceOpen && (tset.voiceCrew !== false || tset.voiceNear)) voice.talk(true); else if (!state.pttHeld) voice.talk(false);
 }
 addEventListener('pointerdown', (e) => {
+  const mic = e.target.closest?.('#voicebar [data-mic]');
+  if (mic) {
+    e.preventDefault(); e.stopPropagation();
+    doAction('micToggle');
+    return;
+  }
   const id = e.target.closest?.('#voicebar [data-mute]')?.dataset.mute;
   if (!id) return;
   e.preventDefault(); e.stopPropagation();
@@ -4536,7 +4557,12 @@ function drawVoiceBar() {
   const el = $('voicebar');
   const on = voice.update(state.me ? { x: state.x, z: state.z } : null, state.yaw);
   const chips = on.map((v) => { const pl = state.players.get(v.id)?.data; return pl ? `<button data-mute="${v.id}" class="${v.crew ? 'crew' : ''}">🎙 ${esc(pl.name)}${v.crew ? '' : ' · nearby'}</button>` : ''; });
-  if (voice.talking) chips.unshift(`<span class="me">🎙 You${tset.voiceOpen ? ' (open mic)' : ''}</span>`);
+  if (voice.talking) {
+    const touchMic = document.body.classList.contains('touchui');
+    chips.unshift(touchMic
+      ? `<button type="button" class="me micbadge" data-mic="1" aria-label="${tset.voiceOpen ? 'Open mic on. Tap to turn the mic off' : 'Talking. Tap to toggle the mic'}">🎙</button>`
+      : `<span class="me">🎙 You${tset.voiceOpen ? ' (open mic)' : ''}</span>`);
+  }
   const html = chips.join('');
   if (el.innerHTML !== html) el.innerHTML = html;
 }
