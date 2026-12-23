@@ -38,6 +38,15 @@ export const LOOK = {
   room: 0.7, roomFill: 3,                  // a room's own light: how far from the sky's blue toward white, and how many times the sky fill's strength
   haze: 1 / 5200,                          // how fast the distance fades into the sky, per metre, on a clear day
   hazeDay: 0xb4cde6,                       // the haze's colour by day
+  // The evening: the last hour or so before sunset, on a clear day (it eases in from about 4 PM, and
+  // cloud and rain take it away). Low gold sun, shade filled with warm light off the haze, not black.
+  eve: {
+    sun: 0xffb26c, sunGain: 1.25,          // the sun's colour, and how much stronger than plain daylight
+    fill: 0xc8bec6, bounce: 0x86745c, fillGain: 2.6,   // light in the shade: from the sky, off the ground, and how much more of it
+    haze: 0xd9b08c, hazeGain: 4.2,         // the haze's colour, and how much thicker than by day
+    horizon: 0xf2b27c, zenith: 0x6f86ad, sky: 0.72,   // the sky low down and overhead, and how far it goes to those colours
+    exposure: 1.06,
+  },
   skyGain: 0.5, skyKnee: 0.75, skySat: 1.2,   // the sky dome: brightness, how much its glare is held back, richness
 };
 const hashU = (n) => { let h = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b) >>> 0; h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
@@ -66,6 +75,11 @@ export function clockLabel(c) {
   return `${h12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'} · ${WEATHERS[c.weather][7]}`;
 }
 
+/** How much of the evening's gold light there is, 0..1: the sun's height, the time of day, and how clear the sky is (1 clear, 0 rain). */
+export function eveningLight(t, el, clear) {
+  if (t < 0.5) return 0;   // (afternoons and evenings only: it is 0 at noon and at midnight, so there's no jump)
+  return smooth(-0.1, 0.02, el) * (1 - smooth(0.22, 0.5, el)) * Math.max(0, Math.min(1, clear));
+}
 const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const C = (h) => new THREE.Color(h);
 const NIGHT_SKY = C(0x6478a8), NIGHT_GROUND = C(0x262a36), MOON = C(0xaec2ec);
@@ -119,19 +133,20 @@ export function createEnvironment(o) {
       dir.set(Math.cos(th), Math.sin(th), Math.sin(th) * 0.42 + 0.18).normalize();
       moonDir.copy(dir).negate(); moonDir.y = Math.abs(moonDir.y) * 0.8 + 0.25; moonDir.normalize();
       const el = dir.y, day = smooth(-0.1, 0.16, el), dusk = smooth(-0.12, 0.02, el) * (1 - smooth(0.05, 0.3, el));
-      state.night = 1 - day;
       const clouds = mix(c, 1), dens = mix(c, 2), sunK = mix(c, 3), skyK = mix(c, 4), rainK = Math.min(1, mix(c, 5)), storm = Math.max(0, mix(c, 5) - 1), fog = mix(c, 6);
+      const eve = state.evening = eveningLight(c.t, el, (skyK - 0.6) / 0.4), E = LOOK.eve;
+      state.night = 1 - day;
       state.clouds = clouds; state.fog = fog; state.rain = rainK; state.storm = storm;
       // Sunlight by day, moonlight by night (the shadows follow whichever is up).
       const up = el > -0.04 ? dir : moonDir;
       sun.position.set(target.x + up.x * 90, target.y + up.y * 90, target.z + up.z * 90);
       sun.target.position.copy(target);
-      sun.color.set(LOOK.sunLow).lerp(tmp.set(LOOK.sunHigh), smooth(0.02, 0.35, el)).lerp(MOON, 1 - day);
-      sun.intensity = (LOOK.sun * day * sunK) + (LOOK.moon * (1 - day) * (0.5 + 0.5 * sunK));   // moonlight: a full moon's, enough to see and shoot by
+      sun.color.set(LOOK.sunLow).lerp(tmp.set(LOOK.sunHigh), smooth(0.02, 0.35, el)).lerp(tmp.set(E.sun), eve * day).lerp(MOON, 1 - day);
+      sun.intensity = (LOOK.sun * day * sunK * (1 + (E.sunGain - 1) * eve)) + (LOOK.moon * (1 - day) * (0.5 + 0.5 * sunK));   // moonlight: a full moon's, enough to see and shoot by
       // The sky's own light: blue by day (greyer under cloud, and as the sun goes down), dim blue at night.
-      hemi.color.copy(NIGHT_SKY).lerp(tmp.set(LOOK.skyTop), day).lerp(HORIZON_GREY, (1 - skyK) * 0.6 * day);
-      hemi.groundColor.copy(NIGHT_GROUND).lerp(tmp.set(LOOK.bounce), day);
-      hemi.intensity = (LOOK.skyFill * day * (0.8 + 0.2 * skyK) + 1.25 * (1 - day)) + flash * 2.5;
+      hemi.color.copy(NIGHT_SKY).lerp(tmp.set(LOOK.skyTop), day).lerp(HORIZON_GREY, (1 - skyK) * 0.6 * day).lerp(tmp.set(E.fill), eve * day);
+      hemi.groundColor.copy(NIGHT_GROUND).lerp(tmp.set(LOOK.bounce), day).lerp(tmp.set(E.bounce), eve * day);
+      hemi.intensity = (LOOK.skyFill * day * (0.8 + 0.2 * skyK) * (1 + (E.fillGain - 1) * eve) + 1.25 * (1 - day)) + flash * 2.5;
       // The far landscape is lit the same way (it has its own lights: it's a separate scene).
       if (farLights) {
         farLights.sun.position.copy(up).multiplyScalar(100); farLights.sun.color.copy(sun.color); farLights.sun.intensity = sun.intensity;
@@ -144,6 +159,7 @@ export function createEnvironment(o) {
         // rain sends it to 1.3, where no patch opens a hole of blue over the rain.)
         u.cloudCoverage.value = clouds + rainK * 0.3; u.cloudDensity.value = dens + rainK * 0.6;
         u.turbidity.value = 3.2 + (1 - skyK) * 8; u.rayleigh.value = 1.35 * (0.4 + 0.6 * skyK);
+        if (u.uEve) { u.uEve.value = eve * E.sky * day; u.uEveLow.value.set(E.horizon); u.uEveHigh.value.set(E.zenith); }
         if (u.time) u.time.value = pnow / 1000;
         u.uSkyLook?.value.set(LOOK.skyGain, LOOK.skyKnee, LOOK.skySat * (1 - rainK * 0.85));   // (rain greys the sky: any thin place in the cloud shows grey, not blue)
       }
@@ -151,8 +167,8 @@ export function createEnvironment(o) {
       renderer.setClearColor(horizon);
       // Haze: the distance fades a little toward the sky, the way humid Florida air does; more under
       // cloud, and a veil in rain. Never a wall: on a clear day a mile off is still three-quarters there.
-      const hz = LOOK.haze * (1 + (1 - skyK) * 2.2 + rainK * 1.2 + storm);
-      hazeCol.copy(HORIZON_NIGHT).lerp(HORIZON_DUSK, dusk * skyK).lerp(tmp.set(LOOK.hazeDay), day * (1 - dusk)).lerp(tmp.copy(HORIZON_GREY).multiplyScalar(0.3 + 0.7 * day), (1 - skyK) * 0.7);
+      const hz = LOOK.haze * (1 + (1 - skyK) * 2.2 + rainK * 1.2 + storm) * (1 + (E.hazeGain - 1) * eve * day);
+      hazeCol.copy(HORIZON_NIGHT).lerp(HORIZON_DUSK, dusk * skyK).lerp(tmp.set(LOOK.hazeDay), day * (1 - dusk)).lerp(tmp.copy(HORIZON_GREY).multiplyScalar(0.3 + 0.7 * day), (1 - skyK) * 0.7).lerp(tmp.set(E.haze), eve * day);
       scene.fog.color.copy(hazeCol); scene.fog.density = hz;
       // What the water shows of the sky: the haze's colour out at the horizon, a deeper blue overhead.
       const ws = sky.userData.water;
@@ -162,7 +178,8 @@ export function createEnvironment(o) {
       stars.position.set(camera.position.x, 0, camera.position.z);
       moon.position.set(camera.position.x + moonDir.x * 45000, moonDir.y * 45000, camera.position.z + moonDir.z * 45000); moon.lookAt(camera.position);
       moon.material.opacity = Math.max(0, (1 - day) * (1 - clouds * 0.8)) * (fog > 0.008 ? 0 : 1);
-      renderer.toneMappingExposure = LOOK.exposure + (LOOK.exposureNight - LOOK.exposure) * (1 - day);   // eyes adjusted to the dark
+      renderer.toneMappingExposure = LOOK.exposure + (LOOK.exposureNight - LOOK.exposure) * (1 - day);
+      renderer.toneMappingExposure *= 1 + (E.exposure - 1) * eve * day;   // eyes adjusted to the dark
       // Rain streaks around the camera.
       rainMat.opacity = rainK * (0.35 + 0.25 * day);
       rain.visible = rainK > 0.02;
