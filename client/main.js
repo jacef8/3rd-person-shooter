@@ -1350,8 +1350,18 @@ function dropMag(gun) {
   scene.add(m);
   gunFx.bits.push({ obj: m, vel: new THREE.Vector3(0, -0.5, 0), spin: new THREE.Vector3(2 * Math.random() - 1, 0, 2 * Math.random() - 1), life: 6, rest: false });
 }
-/** Your own reload starts on screen the moment you press it. */
-function startReloadFx() { if (!state.reloadAt || performance.now() - state.reloadAt > 6000) state.reloadAt = performance.now(); }
+function stopReloadFx() {
+  state.reloadAt = 0;
+  state.reloadMs = 0;
+  state.autoReloadSent = 0;
+}
+function startReloadFx() {
+  const me = state.me, w = me?.inv?.[me.active];
+  if (!w || me.dead || state.reloadMs) return;
+  state.reloadMs = weaponStats(w).reloadMs;
+  state.reloadAt = performance.now();
+  sfx.reload(w.archetype, state.reloadMs);
+}
 function updateGunFx(dt) {
   if (gunFx.hold) return;   // tests: freeze the effects to look at them
   for (let i = gunFx.flashes.length - 1; i >= 0; i--) { const f = gunFx.flashes[i]; f.life -= dt; if (f.life <= 0) { scene.remove(f.obj); f.obj.material.dispose(); gunFx.flashes.splice(i, 1); } }
@@ -1453,8 +1463,9 @@ function gunPose(g, c, now, adt) {
   u.kick = Math.max(0, (u.kick || 0) - adt * 9);
   // Reload: c.rl is the ms left (others) or worked out from your own reload (you).
   const rl = c.rl || 0;
-  if (rl > 0 && (!u.rlEnd || now > u.rlEnd || Math.abs(u.rlEnd - (now + rl)) > 350)) {
-    if (!u.rlEnd || now > u.rlEnd) { u.rlDur = Math.max(400, rl); u.rlDropped = false; }
+  if (!rl) u.rlEnd = 0;
+  if (rl > 0 && (!u.rlEnd || now >= u.rlEnd || Math.abs(u.rlEnd - (now + rl)) > 350)) {
+    if (!u.rlEnd || now >= u.rlEnd) { u.rlDur = Math.max(400, rl); u.rlDropped = false; }
     u.rlEnd = now + rl;
   }
   let env = 0;
@@ -2408,7 +2419,10 @@ function handle(m) {
       if (m.boat && !state.me?.boat) { state.crouch = false; if (state.nadeAim) putNadeAway(); }
       if (m.downed && !state.me?.downed && build.on) toggleBuild();
       if (!m.boat || m.boat.seat !== 0 || (state.boat && state.boat.id !== m.boat.id)) state.boat = null;
+      const previous = state.me;
+      if ((!m.reloading && previous?.reloading) || m.dead || previous?.inv?.[previous.active]?.id !== m.inv?.[m.active]?.id) stopReloadFx();
       state.me = m;
+      if (m.reloading && !m.dead && !previous?.reloading) startReloadFx();
       if (m.houseId !== state.houseId) { state.houseId = m.houseId; state.view?.setOwnHouse(m.houseId); }
       if (state.mapMode && state.mapOpen) redraw($('mapscreen'), renderMapScreen);
       if (state.contactOpen) redraw($('contactpanel'), renderContact);
@@ -4305,7 +4319,11 @@ function doAction(a) {
       break;
     case 'rally': send({ t: 'rally' }); break;
     case 'ping': { const p = aimPoint(); send({ t: 'squad', action: 'ping', x: p.x, z: p.z }); break; }
-    case 'reload': if (state.me.mag < (weaponStats(state.me.inv[state.me.active])?.mag || 0) && reserveFor(state.me) > 0) { sfx.reload(state.me.inv[state.me.active]?.archetype, weaponStats(state.me.inv[state.me.active])?.reloadMs); startReloadFx(); } send({ t: 'reload' }); break;
+    case 'reload': {
+      const me = state.me, w = me?.inv?.[me.active];
+      if (w && !me.reloading && me.mag < weaponStats(w).mag && reserveFor(me) > 0) startReloadFx();
+      send({ t: 'reload' }); break;
+    }
     case 'swap': send({ t: 'swap' }); break;
     case 'slot1': send({ t: 'weapon', slot: 'primary' }); break;
     case 'slot2': send({ t: 'weapon', slot: 'primary2' }); break;
@@ -4763,7 +4781,7 @@ function tryFire(now) {
   if (me.reloading) return;
   if (me.mag <= 0) {
     if (!state.firedThisPress) { sfx.empty(); state.firedThisPress = true; }
-    if (reserveFor(me) > 0 && !state.autoReloadSent) { send({ t: 'reload' }); sfx.reload(state.me.inv[state.me.active]?.archetype, weaponStats(state.me.inv[state.me.active])?.reloadMs); startReloadFx(); state.autoReloadSent = now; }
+    if (reserveFor(me) > 0 && !state.autoReloadSent) { send({ t: 'reload' }); startReloadFx(); state.autoReloadSent = now; }
     return;
   }
   state.autoReloadSent = 0;
@@ -6705,8 +6723,9 @@ function frame(now) {
   }
 
   // Self mesh.
-  if (state.reloadAt && (performance.now() - state.reloadAt > 6000 || !state.me || state.me.dead)) state.reloadAt = 0;
-  const myRl = state.reloadAt ? Math.max(0, (weaponStats(state.me.inv[state.me.active])?.reloadMs || 2000) - (performance.now() - state.reloadAt)) : 0;
+  if (state.reloadMs && (!state.me || state.me.dead)) stopReloadFx();
+  const myRl = state.reloadMs ? Math.max(0, state.reloadMs - (performance.now() - state.reloadAt)) : 0;
+  if (!myRl && state.reloadMs && !state.me.reloading) stopReloadFx();
   const nowP = performance.now();
   const myAct = state.hack ? { act: state.hack.kind, ap: Math.min(1, (nowP - state.hack.start) / state.hack.total) }
     : state.gesture && nowP < state.gesture.until ? { act: state.gesture.kind, ap: (nowP - state.gesture.start) / (state.gesture.until - state.gesture.start) }

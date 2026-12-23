@@ -656,7 +656,7 @@ function privateState(p) {
     hideouts: hideoutsOf(p).map((st, i) => ({ id: st.id, n: i + 1, x: Math.round(st.x), z: Math.round(st.z) })), hideoutsAllowed: hideoutAllowance(p).allowed, hideoutNext: hideoutAllowance(p).next,
     annex: { docs: annexDocs(p), banked: p.annexIntel || 0, next: ANNEX.unlockAt[annexDocs(p)] ?? null },
     tut: p.tut ? { step: p.tut.step, done: !!p.tut.done, skipped: !!p.tut.skipped, shots: p.tut.shots || 0, reloaded: !!p.tut.reloaded, target: p.tut.target || null, contact: map.contacts[p.tut.contact]?.name || '', town: map.towns[map.contacts[p.tut.contact]?.townId]?.name || '' } : null,
-    reloading: p.reloadUntil > Date.now(), houseId: claimOf(p)?.kind === 'home' ? claimOf(p).id : null, claim: claimSummary(p),
+    reloading: !!p.reloadUntil, houseId: claimOf(p)?.kind === 'home' ? claimOf(p).id : null, claim: claimSummary(p),
     taserOut: !!p.taserOut, taserReadyAt: p.taserReadyAt || 0, camoOn: !!p.camoOn, camoActive: camoActive(p), camoUntil: p.camoOn ? p.camoUntil || 0 : 0, camoReadyAt: p.camoReadyAt || 0, sensorReadyAt: p.sensorReadyAt || 0, rallyReadyAt: p.rallyReadyAt || 0,
     buffUntil: p.buffUntil || 0, protectedUntil: p.protectedUntil || 0, deploying: !!p.deploying, hotLoose: !!p.hotLoose,
     food: Math.round(p.food ?? 0), foodMax: HOMESTEAD.hunger.max,
@@ -5854,8 +5854,8 @@ function gunsmithAction(p, msg) {
       if (!partFits(msg.partId, w.archetype)) return toast(p, `${part.name} doesn't fit a ${ARCHETYPES[w.archetype].label}`);
       if (!isUnlocked(part, msg.partId, p)) return toast(p, part.field && level(p) >= part.level ? `${part.name} is field gear — requisition it from a Contact` : `${part.name} unlocks at level ${part.level}`);
       w.parts[msg.slot] = msg.partId;
-      const cap = weaponStats(w).mag;
-      if ((p.mags[w.id] ?? 0) > cap) { p.ammo += p.mags[w.id] - cap; p.mags[w.id] = cap; }
+      const fitted = weaponStats(w), cap = fitted.mag, pool = fitted.explosive ? 'rockets' : 'ammo';
+      if ((p.mags[w.id] ?? 0) > cap) { p[pool] = (p[pool] ?? 0) + p.mags[w.id] - cap; p.mags[w.id] = cap; }
     } else {
       const paint = own(PAINTS, msg.paint);
       if (!paint) return;
@@ -5970,7 +5970,7 @@ function invAction(p, msg) {
     inv.pack.splice(idx, 1);
     if (inv[slot]) inv.pack.push(inv[slot]);
     inv[slot] = item;
-    if (slot !== 'armor') p.active = slot;
+    if (slot !== 'armor') { p.active = slot; checkReload(p); }
     p.armor = Math.min(p.armor, maxArmor(p));
   } else if (msg.action === 'unequip') {
     const slot = msg.slot;
@@ -5978,6 +5978,8 @@ function invAction(p, msg) {
     if (inv.pack.length >= packSize(p)) return toast(p, 'Backpack full');
     inv.pack.push(inv[slot]);
     inv[slot] = null;
+    if (slot === p.active) p.active = GUN_SLOTS.find((k) => inv[k]) || slot;
+    checkReload(p);
     p.armor = Math.min(p.armor, maxArmor(p));
   } else if (msg.action === 'drop') {
     const idx = inv.pack.findIndex((i) => i.id === msg.itemId);
@@ -6598,7 +6600,7 @@ function handleShoot(p, msg) {
   if (!w) return;
   const s = stats(p);
   const now = Date.now();
-  if (now < p.reloadUntil) return;
+  if (p.reloadUntil) return;
   if (p.sprint || now < (p.drawnAt || 0) - 150) return;   // gun on your back (a little slack for the network)
   if (now - p.lastShot < (60_000 / s.rpm) * 0.85) return;
   const mag = p.mags[w.id] ?? 0;
@@ -6613,21 +6615,36 @@ function handleShoot(p, msg) {
   tutEvent(p, 'shot');
   dirty(p);
 }
+function cancelReload(p) {
+  p.reloadUntil = 0;
+  p.reloadGun = null;
+  dirty(p);
+}
+function checkReload(p) {
+  if (p.reloadUntil && (p.dead || p.taserOut || activeWeapon(p)?.id !== p.reloadGun)) cancelReload(p);
+}
+function tickReload(p, now) {
+  if (!p.reloadUntil) return;
+  checkReload(p);
+  if (!p.reloadUntil || now < p.reloadUntil) return;
+  const id = p.reloadGun, s = stats(p);
+  const pool = s.explosive ? 'rockets' : 'ammo';
+  const mag = p.mags[id] ?? 0;
+  const take = Math.min(s.mag - mag, p[pool] ?? 0);
+  if (take > 0) {
+    p[pool] -= take;
+    p.mags[id] = mag + take;
+  }
+  cancelReload(p);
+}
 function handleReload(p) {
   const w = activeWeapon(p);
-  if (!w || p.dead) return;
-  const s = stats(p);
-  const need = s.mag - (p.mags[w.id] ?? 0), pool = s.explosive ? 'rockets' : 'ammo';
-  if (need <= 0 || (p[pool] || 0) <= 0 || p.reloadUntil > Date.now()) return;
+  if (!w || p.dead || p.taserOut || p.reloadUntil) return;
+  const s = stats(p), pool = s.explosive ? 'rockets' : 'ammo';
+  if ((p.mags[w.id] ?? 0) >= s.mag || !(p[pool] > 0)) return;
+  p.reloadGun = w.id;
   p.reloadUntil = Date.now() + s.reloadMs;
   tutEvent(p, 'reload');
-  const take = Math.min(need, p[pool]);
-  setTimeout(() => {
-    if (p.dead || activeWeapon(p)?.id !== w.id) return;
-    p[pool] -= take;
-    p.mags[w.id] = (p.mags[w.id] ?? 0) + take;
-    dirty(p);
-  }, s.reloadMs);
   dirty(p);
 }
 function leaderboard() {
@@ -6751,14 +6768,14 @@ wss.on('connection', (ws) => {
       }
       case 'reload': return handleReload(p);
       case 'swap': {   // next gun you're carrying: main gun 1, main gun 2, sidearm, round again
-        if (p.dead || p.reloadUntil >= Date.now()) return;
+        if (p.dead || p.reloadUntil) return;
         if (p.taserOut) { p.taserOut = false; dirty(p); return; }   // stun gun away: back to the gun you had
         const at = GUN_SLOTS.indexOf(p.active);
         for (let k = 1; k <= 3; k++) { const s2 = GUN_SLOTS[(at + k) % 3]; if (p.inv[s2]) { p.active = s2; break; } }
         dirty(p); return;
       }
       case 'weapon':   // straight to one slot (keys 1, 2, 3)
-        if (!p.dead && p.reloadUntil < Date.now() && GUN_SLOTS.includes(msg.slot) && p.inv[msg.slot]) { p.active = msg.slot; p.taserOut = false; dirty(p); }
+        if (!p.dead && !p.reloadUntil && GUN_SLOTS.includes(msg.slot) && p.inv[msg.slot]) { p.active = msg.slot; p.taserOut = false; dirty(p); }
         return;
       case 'interact': p.buildIntent = !!msg.build; return !p.dead && interact(p);
       case 'pushSub': return pushSubscribe(p, msg);
@@ -6965,6 +6982,7 @@ function worldTick() {
   if (tick % 5 === 0) { tickExtractions(now); tickTaxis(now); tickDowned(now); tickHotZone(now); tickAnnex(now); tickSites(now); tickLocals(now); tickRides(now); }
   tickStuns(now);
   tickLingering(now);
+  for (const p of players.values()) if (p.reloadUntil) tickReload(p, now);
   if (tick % Math.max(1, Math.round(TICK_HZ / 2)) === 0) tickStashing(now);
   tickEvents(now, dt);
   if (tick % 4 === 0) tickDefenses(now);
