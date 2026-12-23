@@ -116,13 +116,13 @@ They're engine-neutral so they carry over to the planned move to Unreal Engine 5
 
 ```bash
 npm install
-npm start            # http://localhost:8080  (lobby + 2 worlds)
+npm start            # http://localhost:8080  (lobby + 1 world)
 ```
 
 Open the URL in several browser tabs (or on several machines on your network) to play against
 each other. Options are environment variables: `PORT`, `SEED` (map), `WORLD_SIZE` (metres, default 30000; smaller maps crop the same 1:1 layout around Bristol),
 `BOTS` (roaming rogues kept around each player, default 6), `LOCALS` (`0`: the locals' camps stand empty; what they are and how they behave is in `shared/data/locals.json`), `SUPPLY_EVERY_MS` (supply drop
-interval), `EXTRACT_HOLD_MS` (how long to hold an extraction, default 90000), `DATA_FILE` (where world 1 is saved; default `data/world.json`; other worlds and the lobby's accounts sit next to it), `WORLDS` (how many worlds the lobby runs, default 2), `WORLD_CAP` (players per world, default 40). `npm run start:world` runs a single world without the lobby.
+interval), `EXTRACT_HOLD_MS` (how long to hold an extraction, default 90000), `DATA_FILE` (where world 1 is saved; default `data/world.json`; other worlds and the lobby's accounts sit next to it), `WORLDS` (how many worlds the lobby runs, default 1), `WORLD_CAP` (players per world, default 100). `DEV_KIT=1` with `DEV_KIT_TOKEN` (the developer's login token) turns the testing kit on; it is off otherwise. `npm run start:world` runs a single world without the lobby.
 
 ## The real-world map
 

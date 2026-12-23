@@ -118,11 +118,18 @@ test('lobby: callsigns, friends, presence, invites into your world and crew, dep
   await wb.got((m) => m.t === 'deployed');
   const ap = wa.pos, bp = await until(() => wb.pos);
   assert.ok(Math.hypot(ap.x - bp.x, ap.z - bp.z) < 5, 'Ben drops in beside Ava');
-  // A pass works once.
-  const wc = await worldConn(2, 'Cal', null, tk.ticket);
+  // A pass works once. Cal needs a lobby account: the world takes names from the hub, not the client.
+  const cal = await hubConn(null);
+  await cal.got((m) => m.t === 'needName');
+  cal.send({ t: 'register', name: 'Cal' });
+  await until(() => cal.account?.name === 'Cal');
+  const wc = await worldConn(2, 'NotCal', cal.account.token, tk.ticket);
   await until(() => wc.welcome);
   await sleep(300);
   assert.ok(!wc.squad?.id);
+  const st = await fetch(`http://localhost:${PORT + 100 + 2}/status`).then((r) => r.json());
+  assert.ok(st.names.includes('Cal'), 'hub callsign, not the spoofed join name');
+  assert.ok(!st.names.includes('NotCal'));
 
   // Only friends can be invited.
   a.send({ t: 'invite', name: 'Cal', world: 2 });
