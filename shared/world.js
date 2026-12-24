@@ -1618,6 +1618,44 @@ export function generateMap(seed = 1337, size = DEFAULT_WORLD_SIZE, real = {}) {
   // Loot spots and camps are kept clear of the lazy trees too.
   for (const p of [...spawns, ...campSites]) reserve({ minX: p.x - 1.5, minZ: p.z - 1.5, maxX: p.x + 1.5, maxZ: p.z + 1.5 });
 
+  // Front porch railings and posts, matching client/chunkgeo.js pushHouseDetail: two corner posts, a
+  // rail down each side, and a rail across the front that stops short of the steps. Type 'rail' so the
+  // chunk builder leaves them to that drawing (as it does a bridge's rails). The opening in the middle
+  // of the front (u ± 0.7) and the doorway stay clear. Placed before yards so chairs and pots keep off them.
+  for (const r of buildings) {
+    if (r.type !== 'home' || !r.doors?.length || !r.rects) continue;
+    const floor = r.floor ?? 0, fy = r.pad ?? floor, wallTop = r.top - (r.roof ? 0 : 0.3), wallH = wallTop - floor;
+    if (wallH < 2.2) continue;
+    const ang = r.ang || 0, ca = Math.cos(ang), sa = Math.sin(ang), ox = r.cx, oz = r.cz;
+    const L = (x, z) => { const dx = x - ox, dz = z - oz; return [dx * ca + dz * sa, -dx * sa + dz * ca]; };
+    const W = (lx, lz) => [ox + lx * ca - lz * sa, oz + lx * sa + lz * ca];
+    const runs = wallRuns(r.rects);
+    const front = r.doors[0];
+    const [lx, lz] = L(front.x, front.z);
+    const run = runs.find((q) => (q.nz ? Math.abs(lz - q.at) < 0.5 : Math.abs(lx - q.at) < 0.5));
+    if (!run) continue;
+    const u = run.nz ? lx : lz, pw = Math.min(run.len - 0.4, 4.2), py = Math.max(fy + 2.15, (front.top ?? 0) + 0.35), dep = 2.1, pu = pw / 2 - 0.12;
+    const thick = 0.08, railH = 1.08;
+    const put = (lcx, lcz, hw, hd, y0, h) => {
+      const [wx, wz] = W(lcx, lcz);
+      const b = orientedBox(wx, wz, hw, hd, ang, { id: boxes.length, h, y0, type: 'rail', bldg: r.bldg, porch: 1 });
+      boxes.push(b); grid.insert(b);
+    };
+    const at = (uu, out) => (run.nz ? [uu, run.at + run.nz * out] : [run.at + run.nx * out, uu]);
+    for (const s of [-1, 1]) {
+      const [px, pz] = at(u + s * pu, dep - 0.09);
+      put(px, pz, 0.09, 0.09, fy, py - fy);   // corner post
+      const o0 = 0.1, o1 = dep - 0.09, oc = (o0 + o1) / 2, oh = (o1 - o0) / 2;
+      const [sx, sz] = at(u + s * pu, oc);
+      if (run.nz) put(sx, sz, thick, oh, fy, railH); else put(sx, sz, oh, thick, fy, railH);   // side rail
+      if (pu > 0.72) {
+        const inner = 0.7, ac = u + s * (pu + inner) / 2, ah = (pu - inner) / 2;
+        const [fx, fz] = at(ac, dep - 0.09);
+        if (run.nz) put(fx, fz, ah, thick, fy, railH); else put(fx, fz, thick, ah, fy, railH);   // front rail, clear of the steps
+      }
+    }
+  }
+
   /**
    * Yards: what stands outside the county's real buildings, by the kind of place each is and the state
    * it is in (shared/bldg.js condOf: the same wear its rooms and its paint show). Chairs and plant pots
