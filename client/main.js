@@ -6533,7 +6533,12 @@ function perfWatch(now, ms) {
     perf.shownAt = now;
     const r = [...perf.recent].sort((x, y) => x - y), md = r[r.length >> 1] || 16.7, worst = r[Math.floor(r.length * 0.95)] || md;
     const mid = (a) => { const v = [...(a || [])].sort((x, y) => x - y); return v[v.length >> 1] || 0; };
-    fpsEl.textContent = `${Math.round(1000 / md)} fps · ${md.toFixed(0)} ms (game ${mid(perf.cpu).toFixed(1)} · draw ${mid(perf.draw).toFixed(1)}) · worst ${worst.toFixed(0)} ms · ${GFX[gfxMode].label}${perf.eased ? ' (eased)' : ''} · ${GPU_NAME.replace(/^ANGLE \(|\)$/g, '').slice(0, 60) || 'unknown chip'}`;
+    const fpsN = Math.round(1000 / md), msN = md.toFixed(0), preset = GFX[gfxMode].label;
+    const chip = GPU_NAME.replace(/^ANGLE \(|\)$/g, '').slice(0, 60) || 'unknown chip';
+    // Full breakdown stays on hover; the pill itself stays short so it never covers the HUD.
+    fpsEl.title = `${fpsN} fps · ${msN} ms (game ${mid(perf.cpu).toFixed(1)} · draw ${mid(perf.draw).toFixed(1)}) · worst ${worst.toFixed(0)} ms · ${preset}${perf.eased ? ' (eased)' : ''} · ${chip}`;
+    const narrow = innerWidth < 900 || innerHeight <= 520 || MOBILE || document.body.classList.contains('touchui');
+    fpsEl.textContent = narrow ? `${fpsN} fps` : `${fpsN} fps · ${msN} ms · ${preset}`;
   }
   // (Not judged while the big map is up: drawing it is a one-off, not the game running slow.)
   if (state.mapOpen) perf.since = now;
