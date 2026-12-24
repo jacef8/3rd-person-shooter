@@ -101,8 +101,9 @@ export function toGeometry(buf) {
 const albedo = (c) => [c[0] ** 2.2, c[1] ** 2.2, c[2] ** 2.2];
 const CLAY = albedo([0.52, 0.34, 0.22]), YARD_DIRT = albedo([0.5, 0.4, 0.29]);
 const SOIL = Object.fromEntries(Object.entries(GROUND).map(([k, c]) => [k, albedo(c)]));
-export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: far0 = 1500, mobile = false, land = null } = {}) {
+export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: far0 = 1500, mobile = false, igpu = false, land = null } = {}) {
   let viewRange = view0, farRange = far0;   // changeable while playing (the Graphics setting)
+  let shadowReach = 70;
   const chunks = new Map();      // near: full detail
   const farChunks = new Map();   // far: stand-ins (null where a chunk has nothing to show)
   const terrain = map.terrain;
@@ -938,7 +939,7 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
   // Each takes its colour from the ground it stands on, so a lawn is one green and not dark tufts on
   // pale ground. They sway in a breeze. How many depends on the graphics setting (none on Low).
   const GRASS_R = 30, TUFTS_PER_BLADE = 0.55;   // (the setting counts blades; a tuft is a clump of them)
-  const GRASS_FAR = mobile ? 45 : 85, OUTER_K = 0.4;   // the thinner outer ring: out to here, this share of the density
+  const GRASS_FAR = mobile ? 45 : igpu ? 70 : 85, OUTER_K = 0.4;   // the thinner outer ring: out to here, this share of the density
   const bladeGeo = (() => {
     const pos = [], nor = [], uv = [], idx = [];
     for (const [ax, az] of [[1, 0], [0, 1]]) {
@@ -1007,8 +1008,8 @@ vBlade = position.y;
     grassMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3).fill(1), 3);
     stage = { m: new Float32Array(cap * 16), c: new Float32Array(cap * 3), cell: new Float32Array(cap) };
     grassMesh.count = 0;
-    grassMesh.frustumCulled = false;
-    grassMesh.receiveShadow = !mobile;
+    grassMesh.frustumCulled = true;
+    grassMesh.receiveShadow = !mobile && !igpu;
     scene.add(grassMesh);
   }
   let pavedAt = null;   // parking lots and sidewalks (client/towns.js): no grass on them
@@ -1092,6 +1093,7 @@ vBlade = position.y;
     const put = (attr, from, size) => { if (!n) return; attr.array.set(from.subarray(0, n * size)); attr.clearUpdateRanges(); attr.addUpdateRange(0, n * size); attr.needsUpdate = true; };
     put(grassMesh.instanceMatrix, stage.m, 16); put(grassMesh.instanceColor, stage.c, 3); put(grassMesh.geometry.attributes.aCell, stage.cell, 1);
     grassMesh.count = n;
+    grassMesh.computeBoundingSphere();
     grassAt = { x: J.px, z: J.pz };
     grassJob = null;
   }
@@ -1306,6 +1308,7 @@ vBlade = position.y;
     }
     scene.add(group);
     freeze(group);
+    group.traverse((o) => { if ((o.isMesh || o.isInstancedMesh) && o.castShadow) o.userData.cast0 = true; });
     return group;
   }
 
@@ -1511,6 +1514,15 @@ vBlade = position.y;
         g.userData.near = near; g.userData.close = close; g.userData.round = round;
         prime(g);
       }
+      // Shadow casters past the sun's reach still cost a shadow-pass draw if left on: drop them.
+      for (const g of chunks.values()) {
+        const [x0, z0] = g.userData.at || [0, 0];
+        const d = Math.hypot(Math.max(x0 - px, 0, px - x0 - CHUNK), Math.max(z0 - pz, 0, pz - z0 - CHUNK));
+        const shade = shadowReach > 0 && d < shadowReach + 28;
+        if (g.userData.shade === shade) continue;
+        g.userData.shade = shade;
+        g.traverse((o) => { if (o.userData.cast0) o.castShadow = shade; });
+      }
       // Far stand-ins: built a few a frame, shown only where the full-detail chunk isn't.
       const wantFar = new Set();
       built = 0;
@@ -1551,7 +1563,7 @@ vBlade = position.y;
     /** Graphics setting: grass blades per square metre around you (0 = none). */
     setGrass(d) { if (d !== grassDensity) setGrass(d); },
     /** Graphics setting: how far from you shadows are drawn, in metres (0 = none). */
-    setShadowReach(r) { shadeAt.value.set(r * 0.65, Math.max(1, r * 0.95)); },
+    setShadowReach(r) { shadowReach = r; shadeAt.value.set(r * 0.65, Math.max(1, r * 0.95)); },
     get chunkCount() { return chunks.size; },
     get farChunkCount() { return farChunks.size; },
   };

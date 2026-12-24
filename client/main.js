@@ -27,6 +27,7 @@ import { attachPerson, animatePerson, handsOnGun, gunInHand, handsOnBars, chestA
 import { ACT_POSE, updateAction, disposeActionProps } from '/actions.js';
 import { startLobbyFx } from '/lobbyfx.js';
 import { createWorldView, SKY_HORIZON } from '/worldview.js';
+import { windowStats, considerWindow, inWarmup, resetEase, EASE_WINDOW_MS } from '/easer.js';
 import { buildMapBase, drawMap, mapGroundColor, sampleLand, sampleLandAsync, fillBox, drawRails, drawIcon, prepareMapColors, setMapDetail, ICONS } from '/mapview.js';
 import { PIECES, BUILD, TOOLS, CRAFTS, pieceBox, structureBox, structureBoxes, planPiece, isKitPiece } from '/shared/building.js';
 import { CLAIM, HOME_LEVEL_XP, MAX_HOME_LEVEL, HOME_LEVEL_TEXT, homePerks, RAIDS, hourLabel, windowText } from '/shared/claims.js';
@@ -96,7 +97,7 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = LOW_POWER ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;   // soft-edged shadows (phones: the cheaper filter)
 // Phones and TV boxes redraw the shadows every third frame, not every frame: drawing them is a second
 // pass over everything near you. The sun barely moves; a moving shadow trails by a frame or two.
-renderer.shadowMap.autoUpdate = !LOW_POWER;
+renderer.shadowMap.autoUpdate = !LOW_POWER && !IGPU;
 let shadowTick = 0;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;  // film-like light: bright sky without washing out the ground
 renderer.toneMappingExposure = 1.05;
@@ -131,11 +132,11 @@ function applyGfx(mode = gfxMode) {
   sun.castShadow = g.shadows && !perf.noShadows;
   const shadowMap = LOW_POWER && mode !== 'ultra' ? Math.min(1024, g.shadowMap) : IGPU ? Math.min(2048, g.shadowMap) : g.shadowMap;
   if (sun.shadow.mapSize.x !== shadowMap) { sun.shadow.mapSize.set(shadowMap, shadowMap); sun.shadow.map?.dispose(); sun.shadow.map = null; }
-  const reach = mode === 'ultra' ? 110 : 70;
+  const reach = IGPU ? (mode === 'ultra' ? 90 : mode === 'full' ? 60 : 50) : mode === 'ultra' ? 110 : 70;
   Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, far: reach * 3 });
   sun.shadow.camera.updateProjectionMatrix();
   try { localStorage.setItem('dz_gfx_v2', '1'); } catch { /* private mode */ }
-  state.view?.setRanges(g.view, g.far);
+  state.view?.setRanges(g.view, IGPU ? Math.min(g.far, mode === 'ultra' ? 2000 : g.far) : g.far);
   state.view?.setGrass((g.grass || 0) * (perf.grassCut ? 0.5 : 1));
   state.view?.setShadowReach(sun.castShadow ? reach : 0);
   post ??= createPost(renderer, scene, camera, drawWorld);
@@ -156,8 +157,9 @@ function renderBudget(mode) {
   // Phones and the TV app (a Shield): about 1520x855 pixels, upscaled to the screen; on Ultra a full
   // 1080p for those that can take it (the slowdown guard steps it back if frames run slow).
   if (LOW_POWER) return mode === 'ultra' ? 2.1e6 : 1.3e6;
-  // (Built-in graphics start on Medium; picked up to High or Ultra, they get that setting's sharpness,
-  // and the slowdown guard steps it back if the chip can't keep up.)
+  // Built-in graphics: a high-DPI laptop screen is fill-rate bound. Medium / High / Ultra stay
+  // distinct, but none of them try to shade a full 4K-class buffer the chip cannot keep at 60 fps.
+  if (IGPU) return { ultra: 3.4e6, full: 2.6e6, balanced: 2.0e6 }[mode] || 2.0e6;
   return { ultra: 8.3e6, full: 3.7e6 }[mode] || 2.2e6;
 }
 function sizeRender() {
@@ -175,7 +177,7 @@ const farCamera = new THREE.PerspectiveCamera(70, 1, 20, 130000);
 // The corner shading (AO) is the heaviest part by far: Ultra on a computer only. And if frames still run
 // slow once you're playing, the finish steps down by itself (perfWatch below), for this visit only.
 const POST_STEPS = ['off', 'medium', 'high'];
-const perf = { cap: 2, ratioCap: 0, frames: [], at: 0, since: 0 };
+const perf = { cap: 2, ratioCap: 0, frames: [], at: 0, since: 0, warmed: false, slowWindows: 0, goodWindows: 0 };
 // Where a frame's time goes, by job (for the perf report): each job's total and its worst single run.
 const PT = { s: {}, add(name, t0) { const d = performance.now() - t0, e = this.s[name] ??= [0, 0]; e[0] += d; if (d > e[1]) e[1] = d; return d; } };
 const postQuality = (mode) => {
@@ -203,6 +205,7 @@ function drawWorld() {
     renderer.clearDepth();
   }
   if (LOW_POWER) renderer.shadowMap.needsUpdate = shadowTick++ % 3 === 0;
+  else if (IGPU) renderer.shadowMap.needsUpdate = shadowTick++ % 2 === 0;
   renderer.render(scene, camera);
   drawFx(renderer, camera);   // particle effects (client/fx.js), into the same buffer, hidden by what's in front
 }
@@ -328,7 +331,7 @@ function initWorld(m) {
   state.map = map;
   // One coarse pass over the whole county, shared by the far landscape and the map screen.
   const land = sampleLand(map, MOBILE ? 120 : 75);
-  state.view = createWorldView(scene, map, { viewRange: GFX[gfxMode].view, farRange: GFX[gfxMode].far, mobile: LOW_POWER, land });   // (the TV app too: a Shield has no touch screen but a phone's chip)
+  state.view = createWorldView(scene, map, { viewRange: GFX[gfxMode].view, farRange: IGPU ? Math.min(GFX[gfxMode].far, gfxMode === 'ultra' ? 2000 : GFX[gfxMode].far) : GFX[gfxMode].far, mobile: LOW_POWER, igpu: IGPU, land });   // (the TV app too: a Shield has no touch screen but a phone's chip)
   state.towns = createTownDressing(scene, map, m.realData?.businesses, ground, m.realData?.hydrants, () => state.view?.setPaved((x, z) => state.towns.pavedAt(x, z)), { lowPower: LOW_POWER });
   try { state.places = createPlaces(scene, map, ground); } catch (e) { console.warn('places', e); }   // town signs, parks (client/places.js)
   state.env = createEnvironment({ scene, far: state.view.far, sky: state.view.sky, sun, hemi, renderer, camera, towns: state.towns, thunder: (x, y, z) => sfx.thunder(x, y, z) });
@@ -5356,7 +5359,7 @@ function renderPadSettings() {
   const row5 = document.createElement('div'); row5.className = 'item';
   row5.innerHTML = `<div class="meta"><div class="nm">Graphics: ${GFX[gfxMode].label}</div><div class="st">${GFX[gfxMode].about}</div></div>`;
   for (const m of Object.keys(GFX)) {
-    const b = btn(GFX[m].label, () => { Object.assign(perf, { cap: 2, ratioCap: 0, grassCut: false, noShadows: false, eased: false, since: performance.now() }); applyGfx(m); renderPadSettings(); }, m === gfxMode ? '' : 'ghost');
+    const b = btn(GFX[m].label, () => { resetEase(perf, performance.now()); applyGfx(m); renderPadSettings(); }, m === gfxMode ? '' : 'ghost');
     b.dataset.pad = `gfx-${m}`;
     row5.append(b);
   }
@@ -6486,7 +6489,7 @@ function gpuCheck(slow) {
     // visit; Low is as far as it goes).
     const steps = ['ultra', 'full', 'balanced', 'fast'], i = steps.indexOf(gfxMode);
     if (i >= 0 && i < steps.length - 1) {
-      Object.assign(perf, { cap: 2, ratioCap: 0, grassCut: false, noShadows: false, eased: false });
+      resetEase(perf, performance.now());
       applyGfx(steps[i + 1]);
       perf.since = performance.now();
       toast(`Running slow: graphics set to ${GFX[steps[i + 1]].label} (Settings → Graphics to change)`);
@@ -6534,14 +6537,27 @@ function perfWatch(now, ms) {
   }
   // (Not judged while the big map is up: drawing it is a one-off, not the game running slow.)
   if (state.mapOpen) perf.since = now;
-  if (document.hidden || now - perf.since < 5000 || /[?&]noease\b/.test(location.search)) { perf.frames.length = 0; perf.at = now; return; }   // (?noease: never ease, for testing a setting as it is)
+  const busy = state.view?.busy?.() ?? 0;
+  if (document.hidden || /[?&]noease\b/.test(location.search) || inWarmup(perf, now, busy)) { perf.frames.length = 0; perf.at = now; return; }   // (?noease: never ease, for testing a setting as it is)
   perf.frames.push(ms);
-  if (now - perf.at < 3000 || perf.frames.length < 5) return;
+  if (now - perf.at < EASE_WINDOW_MS || perf.frames.length < 5) return;
   perf.at = now;
-  const f = perf.frames.sort((x, y) => x - y), mid = f[f.length >> 1] || 0, p90 = f[Math.floor(f.length * 0.9)] || 0;
+  const stats = windowStats(perf.frames);
   perf.frames.length = 0;
-  const hitches = f.filter((x) => x > 40).length;   // (regular stutters count too, not just a low average)
-  if (mid < 20 && p90 < 45 && hitches < Math.max(3, f.length * 0.04)) return;
+  const verdict = considerWindow(perf, stats);
+  if (verdict === 'recover') {
+    let what = '';
+    if (perf.noShadows) { perf.noShadows = false; what = 'shadows back'; }
+    else if (perf.grassCut) { perf.grassCut = false; what = 'grass back'; }
+    else if (perf.ratioCap) { const next = perf.ratioCap + 0.5; perf.ratioCap = next >= Math.min(devicePixelRatio, GFX[gfxMode].pixel) - 0.01 ? 0 : next; what = 'screen sharpness back'; }
+    else if (perf.cap < 2) { perf.cap = Math.min(2, perf.cap + 1); what = 'finish back'; }
+    perf.eased = !!(perf.cap < 2 || perf.ratioCap || perf.grassCut || perf.noShadows);
+    applyGfx(gfxMode);
+    perf.since = now;
+    if (what) toast(`Running smoothly: graphics restored (${what})`);
+    return;
+  }
+  if (verdict !== 'ease') return;
   const cur = POST_STEPS.indexOf(postQuality(gfxMode));
   let what = '';
   if (cur > 0) { perf.cap = cur - 1; what = cur === 2 ? 'corner shading off' : 'glow and smoothing off'; }
@@ -6551,7 +6567,7 @@ function perfWatch(now, ms) {
   else { gpuCheck(true); return; }   // past that, easing only makes it look worse: say what's wrong instead
   perf.eased = true;
   applyGfx(gfxMode);
-  perf.since = now - 2000;   // let it settle before judging again
+  perf.since = now;   // let it settle before judging again
   toast(`Running slow: graphics eased (${what})`);
 }
 let frameT0 = 0;
