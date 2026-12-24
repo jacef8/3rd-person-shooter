@@ -50,7 +50,8 @@ test('sites: taking from a sheriff\'s office sets off the alarm, and the loot is
   t.after(() => clearInterval(hold));
   const guards = await until(() => (snap?.bots || []).filter((b) => b.kind === 'guard' && Math.hypot(b.x - s.x, b.z - s.z) < 80).length >= 3);
   assert.ok(guards, 'guards turned up');
-  const box = await until(() => (snap?.loot || []).find((l) => l.kind === 'lockbox' && l.hot && Math.hypot(l.x - s.x, l.z - s.z) < 90));
+  // Sheriff caches roll at random (lockbox, rifle, armour, ammo). Any hot cache sets off the alarm.
+  const box = await until(() => (snap?.loot || []).find((l) => l.hot && Math.hypot(l.x - s.x, l.z - s.z) < 90));
   at = { x: box.x, z: box.z };
   send({ t: 'dev', ...at });
   await sleep(600);
@@ -58,6 +59,10 @@ test('sites: taking from a sheriff\'s office sets off the alarm, and the loot is
   await until(() => toasts.some((x) => /alarm at/.test(x)));
   await until(() => sites.find((q) => q.id === s.id).state === 'alarm');
   assert.equal(sites.find((q) => q.id === s.id).left, s.left - 1);
+  if (box.kind !== 'lockbox') {
+    await until(() => you.hotLoose || ['primary', 'primary2', 'secondary', 'armor'].some((s) => you.inv?.[s]?.hot) || you.inv?.pack?.some((i) => i.hot));
+    return;
+  }
   // Pry the locker open well away from the guards: what's inside goes into your supplies, still hot.
   const locker = await until(() => you.inv.pack.find((i) => i.kind === 'lockbox'));
   const before = { cash: you.cash || 0, intel: you.intel || 0, ammo: you.ammo || 0, parts: you.parts || 0 };
