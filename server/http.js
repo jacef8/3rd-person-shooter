@@ -10,7 +10,10 @@ export const CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self' ws: wss: https:",
+  // Three.js GLTFLoader turns embedded .glb images into blob: URLs and ImageBitmapLoader
+  // fetches them. connect-src governs fetch(), so blob: and data: must be allowed here
+  // or characters, guns, vehicles and animals render untextured white.
+  "connect-src 'self' blob: data: ws: wss: https:",
   "worker-src 'self' blob:",
   "media-src 'self' blob:",
   "child-src 'self' blob:",

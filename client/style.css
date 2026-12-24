@@ -1205,3 +1205,43 @@ body.touchui #topleft { display: contents; }
 #act > #hackbar { position: static; transform: none; max-width: 100%; box-sizing: border-box; }
 body.touchui #act { top: auto; bottom: calc(76px + env(safe-area-inset-bottom)); flex-direction: column-reverse; gap: 6px; max-width: max(130px, min(420px, calc(50vw - min(10vh, 13vw) - 128px - env(safe-area-inset-right)))); }
 @media (orientation: portrait) { body.touchui #act { bottom: calc(250px + env(safe-area-inset-bottom)); max-width: calc(37vw - 8px - env(safe-area-inset-right)); } }
+
+/* ==== Phones: a quieter HUD. Compact vitals, a mic badge, occupied guns only, FIRE first. ==== */
+.invxp { margin: 0 2px 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-size: 13px; font-weight: 700; }
+body.touchui #levelrow { display: none; }
+body.touchui #vitals { width: 132px; bottom: calc(8px + env(safe-area-inset-bottom)); left: calc(8px + env(safe-area-inset-left)); }
+body.touchui #vitals .bar { height: 12px; margin-top: 3px; border-radius: 6px; overflow: hidden; }
+body.touchui #vitals .bar span { font-size: 12px; line-height: 12px; padding-left: 5px; }
+body.touchui #xpfeed { bottom: 64px; left: calc(8px + env(safe-area-inset-left)); }
+body.touchui #voicebar { top: auto; bottom: calc(62px + env(safe-area-inset-bottom)); left: calc(8px + env(safe-area-inset-left)); flex-direction: row; align-items: center; }
+body.touchui #voicebar .micbadge { width: 44px; height: 44px; min-height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; font-size: 18px; line-height: 1; background: rgba(16, 19, 26, 0.72); border-color: #ffb27a; }
+body.touchui #voicebar button:not(.micbadge) { min-height: 32px; padding: 3px 8px; font-size: 12px; }
+body.touchui #weapon { pointer-events: auto; bottom: calc(6px + env(safe-area-inset-bottom)); padding: 2px 8px; gap: 6px; border-radius: 999px; background: rgba(16, 19, 26, 0.72); }
+body.touchui #wslots { justify-content: center; }
+body.touchui #wslots span.none { display: none; }
+body.touchui #wslots span { min-height: 44px; padding: 0 10px; font-size: 12px; border-radius: 999px; }
+body.touchui #wammo { font-size: 20px; }
+body.touchui #wammo small { font-size: 13px; }
+body.touchui .ttop .tbtn.tiny { background: rgba(16, 19, 26, 0.62); }
+body.touchui #minimap { width: 108px; height: 108px; top: calc(6px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); }
+body.touchui #touch .tbtn[data-key]:not(.fire):not(.on):not(.ready):not(.idle) { opacity: calc(var(--talpha, 1) * 0.78); }
+body.touchui #touch .tbtn.idle { opacity: 0; pointer-events: none; }
+body.touchui .tbtn.fire { opacity: 1; background: rgba(196, 38, 38, 0.78); border-color: rgba(255, 210, 210, 0.7); }
+body.touchui .tbtn.big.fire { width: 78px; height: 78px; right: calc(12px + env(safe-area-inset-right)); bottom: calc(10px + env(safe-area-inset-bottom)); font-size: 13px; }
+body.touchui .tbtn.aim { right: calc(98px + env(safe-area-inset-right)); bottom: calc(12px + env(safe-area-inset-bottom)); width: 54px; height: 54px; top: auto; left: auto; background: rgba(20, 28, 40, 0.62); border-color: rgba(180, 220, 255, 0.55); }
+body.touchui .tbtn.r2 { right: calc(158px + env(safe-area-inset-right)); bottom: calc(14px + env(safe-area-inset-bottom)); width: 50px; height: 50px; top: auto; left: auto; }    /* crouch */
+body.touchui .tbtn.r1 { right: calc(108px + env(safe-area-inset-right)); bottom: calc(72px + env(safe-area-inset-bottom)); width: 50px; height: 50px; top: auto; left: auto; }    /* reload */
+body.touchui .tbtn.jump { right: calc(16px + env(safe-area-inset-right)); bottom: calc(96px + env(safe-area-inset-bottom)); width: 50px; height: 50px; top: auto; left: auto; background: rgba(20, 28, 40, 0.62); }
+body.touchui .tbtn.use { right: calc(16px + env(safe-area-inset-right)); bottom: calc(152px + env(safe-area-inset-bottom)); width: 50px; height: 50px; top: auto; left: auto; }
+body.touchui .tbtn.zoom { right: calc(98px + env(safe-area-inset-right)); bottom: calc(72px + env(safe-area-inset-bottom)); }
+@media (max-height: 380px) {
+  body.touchui #minimap { width: 84px; height: 84px; }
+  body.touchui #vitals { width: 118px; }
+  body.touchui .tbtn.big.fire { width: 68px; height: 68px; }
+  body.touchui .tbtn.aim, body.touchui .tbtn.jump, body.touchui .tbtn.r1, body.touchui .tbtn.r2, body.touchui .tbtn.use { width: 46px; height: 46px; }
+  body.touchui .tbtn.aim { right: calc(86px + env(safe-area-inset-right)); }
+  body.touchui .tbtn.r2 { right: calc(138px + env(safe-area-inset-right)); }
+  body.touchui .tbtn.r1 { right: calc(92px + env(safe-area-inset-right)); bottom: calc(62px + env(safe-area-inset-bottom)); }
+  body.touchui .tbtn.jump { bottom: calc(84px + env(safe-area-inset-bottom)); }
+  body.touchui .tbtn.use { bottom: calc(134px + env(safe-area-inset-bottom)); }
+}
