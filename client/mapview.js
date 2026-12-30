@@ -40,7 +40,7 @@ const HIDDEN = new Set(['furn', 'yard', 'encamp', 'deckslab', 'border', 'cover',
 const boxColor = (b) => (b.type === 'solar' ? '#2b3a5c' : b.type === 'tank' ? '#d8dde2' : b.type === 'housewall' || b.type === 'crate' ? COL.house : b.type === 'farmhouse' || b.type === 'barn' ? COL.farm : b.type === 'home' ? COL.home : b.type === 'civic' ? COL.civic : COL.building);
 // Label chips: solid panels with sharp text (no outlines or glows).
 const PLACE_INK = { pawn: '#ffd27a', airstrip: '#ffffff', sheriff: '#9cc3ff', 'fire station': '#ff9f8a', hospital: '#ff9f8a', 'gas station': '#ffd27a', prison: '#c9b8ff', overlook: '#9fe39f', park: '#9fe39f', campground: '#9fe39f', 'post office': '#e8e8e8', school: '#ffe08a' };
-const CHIP = { bg: '#171a21', line: '#2a2f3a', ink: '#ffffff', road: '#ffd27a', place: '#9fe39f', routeBg: '#1d3f73', routeLine: '#5d8fd6' };
+const CHIP = { bg: '#0d1924ec', line: '#ffffff2e', ink: '#ffffff', road: '#ffd27a', place: '#9fe39f', routeBg: '#1d3f73', routeLine: '#5d8fd6' };
 
 const GC = { plains: [104, 124, 68], forest: [58, 86, 44], desert: [214, 206, 170], mountain: [128, 104, 66], swamp: [52, 68, 40], sand: [204, 189, 140], water: [47, 107, 138], deep: [30, 72, 100] };
 // Real land cover (terrain.cover), as the 3D ground's colours (screen colours: worldview.js turns them
@@ -86,8 +86,8 @@ export function landColor(terrain, x, z, h) {
 }
 // The maps' own palette (not the 3D ground's): a few calm, flat colours, so the map reads like a map
 // (woods, open ground, fields, town, wetland, water) instead of a patchwork of every field and tree.
-const MAP_RGB = { 0: [76, 92, 60], 1: [60, 78, 51], 2: [70, 87, 57], 3: [80, 97, 62], 4: [88, 100, 64], 5: [76, 80, 84], 6: [140, 132, 102], 8: [45, 100, 130], 9: [62, 80, 63] };
-const MAP_SAND = [170, 158, 118], MAP_WATER = [45, 100, 130], MAP_DEEP = [36, 84, 114];
+const MAP_RGB = { 0: [62, 84, 74], 1: [38, 63, 56], 2: [52, 76, 65], 3: [74, 94, 74], 4: [88, 104, 80], 5: [68, 78, 81], 6: [143, 133, 103], 8: [39, 108, 145], 9: [41, 68, 65] };
+const MAP_SAND = [179, 166, 123], MAP_WATER = [39, 108, 145], MAP_DEEP = [23, 71, 105];
 // The map's colours, worked out once per world: the land cover on a 25 m grid, softened twice (about a
 // 75 m blur), so a wood reads as a soft-edged shape, not a stack of 10 m blocks. Built a slice at a time
 // in the background (a TV box or phone never stalls on it); a single look-up per point until it's done.
@@ -150,6 +150,64 @@ export function mapGroundColor(map, x, z, H = map.terrain.height) {
   return mapLandRgb(map.terrain, x, z, h).map((v) => Math.min(255, v * shade));
 }
 
+// Both maps point north. In game +Z is south and a yaw of zero faces +Z.
+export function bearing(dx, dz) {
+  if (dx === 0 && dz === 0) return 'Here';
+  const degrees = (Math.round(Math.atan2(dx, -dz) * 180 / Math.PI) + 360) % 360;
+  return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(degrees / 45) % 8] + ' ' + String(degrees).padStart(3, '0') + '°';
+}
+
+// Keep the same point under a wheel cursor or between two moving fingers.
+// drawMap applies the world bounds once, after the new centre is known.
+export function zoomAt(view, size, width, height, zoom, x, y, anchor) {
+  if (!width || !height) return;
+  view.zoom = Math.max(1, Math.min(60, zoom));
+  const metres = size / (Math.min(width, height) * view.zoom);
+  view.cx = anchor.x - (x - width / 2) * metres;
+  view.cz = anchor.z - (y - height / 2) * metres;
+}
+
+export function drawHeading(g, x, y, yaw, s) {
+  g.save();
+  g.translate(x, y);
+  g.rotate(Math.PI - yaw);
+  g.beginPath();
+  g.moveTo(0, -1.45 * s); g.lineTo(s, s); g.lineTo(0, 0.58 * s); g.lineTo(-s, s); g.closePath();
+  g.lineJoin = 'round';
+  g.strokeStyle = '#0a1926'; g.lineWidth = 0.55 * s; g.stroke();
+  g.fillStyle = '#49cfff'; g.fill();
+  g.strokeStyle = '#f3fcff'; g.lineWidth = 0.2 * s; g.stroke();
+  g.restore();
+}
+
+export function drawBearingLine(g, x, y, tx, ty, scale = 1) {
+  g.save();
+  g.beginPath(); g.moveTo(x, y); g.lineTo(tx, ty);
+  g.lineCap = 'round'; g.setLineDash([5 * scale, 6 * scale]);
+  g.strokeStyle = '#391f10'; g.lineWidth = 4 * scale; g.stroke();
+  g.strokeStyle = '#ffb256'; g.lineWidth = 2 * scale; g.stroke();
+  g.restore();
+}
+
+// Nearby locations retain their exact position. On the rim, reserve room for
+// navigation and threats first, then show the nearest events in open sectors.
+const RIM_PRIORITY = { waypoint: 5, enemy: 4, objective: 3, pickup: 2, extract: 2, home: 2, contract: 1 };
+export function rimMarkers(events, reserved, limit) {
+  const chosen = [];
+  for (const e of events.sort((a, b) => (RIM_PRIORITY[b.key] || 0) - (RIM_PRIORITY[a.key] || 0) || a.distance - b.distance)) {
+    const overlaps = t => Math.hypot(e.x - t.x, e.y - t.y) < e.r + t.r + 3;
+    if (e.key !== 'enemy' && e.key !== 'waypoint' && (chosen.length >= limit || chosen.some(overlaps) || reserved.some(overlaps))) continue;
+    // A threat on the same bearing as a pin sits just inside its badge.
+    if (e.key === 'enemy' && chosen.some(t => t.key === 'waypoint' && overlaps(t))) {
+      const scale = 1 - (e.r * 2 + 8) / Math.hypot(e.x - 100, e.y - 100);
+      chosen.push({ ...e, x: 100 + (e.x - 100) * scale, y: 100 + (e.y - 100) * scale });
+      continue;
+    }
+    chosen.push(e);
+  }
+  return chosen.reverse();
+}
+
 // ---- map icons: one look on the minimap and the big map, each a coloured badge with a symbol, and a
 // name for the key (the big map lists the ones on screen).
 export const ICONS = {
@@ -159,7 +217,7 @@ export const ICONS = {
   hideout: { color: '#9fe39f', glyph: '▲', label: 'Your hideout' },
   waypoint: { color: '#ff7a1a', glyph: 'W', label: 'Waypoint' },
   contract: { color: '#ffc53d', glyph: '!', label: 'Contract' },
-  objective: { color: '#ffc53d', glyph: '★', label: 'Crew objective' },
+  objective: { color: '#ffc53d', glyph: '★', label: 'Objective' },
   ping: { color: '#ffffff', glyph: '◆', label: 'Ping' },
   drop: { color: '#ff3b3b', glyph: '+', label: 'Supply drop' },
   extract: { color: '#ff2a2a', glyph: 'H', label: 'Extraction' },
@@ -300,10 +358,18 @@ function drawNames(g, map, roads, v, extra = [], avoid = []) {
     const w = Math.ceil(g.measureText(text).width) + (town ? 18 : 14), h = town ? 26 : route ? 22 : 20, x0 = Math.round(x - w / 2), y0 = Math.round(y - h / 2);
     if (x0 < mx0 || y0 < my0 || x0 + w > mx1 || y0 + h > my1) return false;   // on the county, not the margins
     if (taken.some((t) => x0 < t[0] + t[2] + 6 && x0 + w + 6 > t[0] && y0 < t[1] + t[3] + 4 && y0 + h + 4 > t[1])) return false;
-    // Nor over the key, the scale or another place's icon (the picked one and your road always show).
-    // (Town names only keep off the scale and zoom buttons: an icon doesn't hide a town.)
-    if (color !== '#ffc53d' && avoid.some((t) => (!town || t.ui) && x0 < t[0] + t[2] && x0 + w > t[0] && y0 < t[1] + t[3] && y0 + h > t[1])) return false;
+    // Important icons and controls keep their space even under a town name.
+    if (avoid.some((t) => (!town || t.ui) && x0 < t[0] + t[2] && x0 + w > t[0] && y0 < t[1] + t[3] && y0 + h > t[1])) return false;
     taken.push([x0, y0, w, h]);
+    // Ordinary street and water names follow the map without blocking it.
+    if (style === 'street' || water) {
+      g.save();
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.strokeStyle = '#101a21'; g.lineWidth = 3.5; g.lineJoin = 'round';
+      g.strokeText(text, x, y); g.fillStyle = color; g.fillText(text, x, y);
+      g.restore();
+      return true;
+    }
     g.fillStyle = route ? CHIP.routeBg : CHIP.bg; g.strokeStyle = route ? CHIP.routeLine : town ? '#ff7a1a' : CHIP.line; g.lineWidth = route || town ? 1.5 : 1;
     g.beginPath(); g.roundRect(x0 + 0.5, y0 + 0.5, w, h, route ? 4 : 6); g.fill(); g.stroke();
     g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -336,10 +402,18 @@ function drawNames(g, map, roads, v, extra = [], avoid = []) {
   const roadsBy = (tier) => [...best.values()].filter((e) => e.tier === tier).sort((a, b) => b.len - a.len);
   const labels = map.labels || [];
   // 1. The highlighted pick, and the road you're on.
-  for (const m of extra) if (m.highlight) chip(m.text, m.x, m.y, '#ffc53d');
-  for (const e of roadsBy(-1)) chip(e.name, e.x, e.y, '#ffc53d');
+  for (const m of extra) if (m.highlight && !chip(m.text, m.x, m.y, '#ffc53d')) chip(m.text, m.x, m.y - 16, '#ffc53d');
+  const named = new Set();
+  const streets = (tier, color) => {
+    for (const e of roadsBy(tier)) {
+      if (!named.has(e.name) && chip(e.name, e.x, e.y, color, 'street')) named.add(e.name);
+    }
+  };
+  streets(-1, '#ffc53d');
   // 2. Towns.
-  for (const l of labels) if (l.kind === 'town' && onScreen(l.x, l.z)) chip(l.text, v.sx(l.x), v.sz(l.z), '#ffffff', 'town');
+  for (const l of labels) if (l.kind === 'town' && onScreen(l.x, l.z)) {
+    for (const dy of [0, -32, 32, -58, 58]) if (chip(l.text, v.sx(l.x), v.sz(l.z) + dy, '#ffffff', 'town')) break;
+  }
   // 2b. Schools (before the shops and streets crowding round them in a small town).
   if (v.k > 0.03) for (const l of labels) if (l.kind === 'place' && l.place === 'school' && onScreen(l.x, l.z)) chip(l.text, v.sx(l.x), v.sz(l.z), PLACE_INK.school);
   // 3. State routes.
@@ -349,9 +423,9 @@ function drawNames(g, map, roads, v, extra = [], avoid = []) {
   // 5. Rivers and lakes.
   if (v.k > 0.035) for (const l of labels) if (l.kind === 'water' && onScreen(l.x, l.z)) chip(l.text, v.sx(l.x), v.sz(l.z), '#a9d7f2', 'water');
   // 6. Main roads, public places, parks and landmarks, then every street and named building.
-  for (const e of roadsBy(1)) chip(e.name, e.x, e.y, CHIP.road);
+  streets(1, CHIP.road);
   if (v.k > 0.05) for (const l of labels) if ((l.kind === 'place' || l.kind === 'landmark') && l.place !== 'school' && !l.hidden && onScreen(l.x, l.z)) chip(l.text, v.sx(l.x), v.sz(l.z), PLACE_INK[l.place] || CHIP.place);
-  for (const e of roadsBy(2)) chip(e.name, e.x, e.y, CHIP.ink);
+  streets(2, CHIP.ink);
   if (v.k > 0.12) for (const b of map.buildings) if (b.name && b.maxX > v.minX && b.minX < v.maxX && b.maxZ > v.minZ && b.minZ < v.maxZ) chip(b.name, v.sx((b.minX + b.maxX) / 2), v.sz(b.minZ) - 12, CHIP.place);
 }
 
@@ -370,9 +444,10 @@ export function drawMap(canvas, map, base, view, markers, hereRoad = null) {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
   const W = canvas.width / dpr, H = canvas.height / dpr;
+  if (!W || !H) return null;
   const span = map.size / view.zoom;               // metres across the shorter side
   const k = Math.min(W, H) / span;
-  // Keep the view inside the world (no black margins at the map edge).
+  // Center an axis if the entire county fits. Otherwise clamp to its edge.
   const hx = W / 2 / k, hz = H / 2 / k;
   view.cx = hx >= map.half ? 0 : Math.max(-map.half + hx, Math.min(map.half - hx, view.cx));
   view.cz = hz >= map.half ? 0 : Math.max(-map.half + hz, Math.min(map.half - hz, view.cz));
@@ -427,11 +502,25 @@ export function drawMap(canvas, map, base, view, markers, hereRoad = null) {
       fillBox(g, b, sx, sz);
     }
   }
+  // A light survey grid tied to world coordinates, at most one line per 80px.
+  const stepM = [50, 100, 250, 500, 1000, 2500, 5000, 10000].find(m => k * m >= 80) || 10000;
+  const left = Math.max(0, sx(-map.half)), right = Math.min(W, sx(map.half));
+  const top = Math.max(0, sz(-map.half)), bottom = Math.min(H, sz(map.half));
+  g.save();
+  g.beginPath(); g.rect(left, top, right - left, bottom - top); g.clip();
+  g.beginPath();
+  for (let x = Math.ceil(minX / stepM) * stepM; x <= maxX; x += stepM) { g.moveTo(sx(x), top); g.lineTo(sx(x), bottom); }
+  for (let z = Math.ceil(minZ / stepM) * stepM; z <= maxZ; z += stepM) { g.moveTo(left, sz(z)); g.lineTo(right, sz(z)); }
+  g.lineWidth = 1; g.strokeStyle = 'rgba(205,235,245,0.13)'; g.stroke();
+  const player = markers.find(m => m.kind === 'player'), waypoint = markers.find(m => m.icon === 'waypoint');
+  if (player && waypoint) drawBearingLine(g, sx(player.x), sz(player.z), sx(waypoint.x), sz(waypoint.z));
+  g.restore();
   const names = [], used = new Set(), avoid = [];
   g.textAlign = 'center';
   for (const m of markers) {
     const x = sx(m.x), y = sz(m.z);
-    if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
+    const margin = m.kind === 'ring' ? m.radius * k + 2 : 20;
+    if (x < -margin || y < -margin || x > W + margin || y > H + margin) continue;
     const s = m.size || 7;
     g.fillStyle = m.color || '#fff';
     g.strokeStyle = '#000'; g.lineWidth = 2;
@@ -439,8 +528,7 @@ export function drawMap(canvas, map, base, view, markers, hereRoad = null) {
       drawIcon(g, x, y, m.icon, Math.max(6, (m.size || 6) + 1), m.color);
       used.add(m.icon);
     } else if (m.kind === 'player') {
-      g.save(); g.translate(x, y); g.rotate(-m.yaw + Math.PI);
-      g.beginPath(); g.moveTo(0, -s * 1.4); g.lineTo(s, s); g.lineTo(-s, s); g.closePath(); g.fill(); g.stroke(); g.restore();
+      drawHeading(g, x, y, m.yaw, 10);
     } else if (m.kind === 'ring') {
       g.beginPath(); g.arc(x, y, m.radius * k, 0, Math.PI * 2); g.strokeStyle = m.color; g.lineWidth = 2; g.stroke();
     } else if (m.kind === 'diamond') {
@@ -449,18 +537,25 @@ export function drawMap(canvas, map, base, view, markers, hereRoad = null) {
       g.beginPath(); g.arc(x, y, s, 0, Math.PI * 2); g.fill(); g.stroke();
     }
     if (m.highlight) { g.beginPath(); g.arc(x, y, s + 6, 0, Math.PI * 2); g.strokeStyle = '#ffc53d'; g.lineWidth = 3; g.stroke(); }
-    if (m.label) names.push({ text: m.label, x, y: y - s - 13, highlight: !!m.highlight, min: m.labelMin });
-    if (m.kind !== 'ring') avoid.push([x - s - 1, y - s - 1, 2 * s + 2, 2 * s + 2]);
+    if (m.label) names.push({ text: m.label, x, y: y - s - 14, highlight: !!m.highlight, min: m.labelMin });
+    if (m.kind !== 'ring') {
+      const radius = m.kind === 'player' ? 18 : s + 2;
+      const bounds = [x - radius, y - radius, radius * 2, radius * 2];
+      bounds.ui = m.kind === 'player' || m.icon === 'waypoint' || m.highlight;
+      avoid.push(bounds);
+    }
   }
   // The scale (bottom left) and the zoom buttons (bottom right): names keep clear. (The key, what each
   // icon on screen means, is beside the map: `keys` in the result.)
   const keys = Object.keys(ICONS).filter((kk) => used.has(kk));
-  avoid.push(Object.assign([0, H - 46, 200, 46], { ui: true }), Object.assign([W - 66, H - 116, 66, 116], { ui: true }));
+  avoid.push(Object.assign([0, H - 46, 165, 46], { ui: true }), Object.assign([W - 60, H - 108, 60, 108], { ui: true }));
+  avoid.push(Object.assign([0, 0, 110, 58], { ui: true }));
+  if (H > W) avoid.push(Object.assign([W - 108, 0, 108, 58], { ui: true }));
   drawNames(g, map, inView, { minX, minZ, maxX, maxZ, k, sx, sz, W, H, hereRoad }, names, avoid);
   // Scale bar in feet / miles.
-  const STEPS = [[100, 'ft'], [250, 'ft'], [500, 'ft'], [1000, 'ft'], [0.25, 'mi'], [0.5, 'mi'], [1, 'mi'], [2, 'mi'], [5, 'mi']];
+  const STEPS = [[25, 'ft'], [50, 'ft'], [100, 'ft'], [250, 'ft'], [500, 'ft'], [1000, 'ft'], [0.25, 'mi'], [0.5, 'mi'], [1, 'mi'], [2, 'mi'], [5, 'mi']];
   const toM = ([v, u]) => (u === 'ft' ? v / 3.28084 : v * 1609.344);
-  const step = STEPS.find((st) => toM(st) * k >= 70) || STEPS[STEPS.length - 1];
+  const step = STEPS.find((st) => toM(st) * k >= Math.min(60, W / 5)) || STEPS[STEPS.length - 1];
   const bw = toM(step) * k, bx = 16, by = H - 18;
   g.fillStyle = CHIP.bg; g.fillRect(bx - 6, by - 20, bw + 12, 28);
   g.strokeStyle = '#eee'; g.lineWidth = 2;

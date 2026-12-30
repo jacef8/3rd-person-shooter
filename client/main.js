@@ -28,7 +28,7 @@ import { ACT_POSE, updateAction, disposeActionProps } from '/actions.js';
 import { startLobbyFx } from '/lobbyfx.js';
 import { createWorldView, SKY_HORIZON } from '/worldview.js';
 import { interruptSampling, worldRatio, windowStats, considerWindow, inWarmup, resetEase, EASE_WINDOW_MS } from '/easer.js';
-import { buildMapBase, drawMap, mapGroundColor, sampleLand, sampleLandAsync, fillBox, drawRails, drawIcon, prepareMapColors, setMapDetail, ICONS } from '/mapview.js';
+import { bearing, zoomAt, drawHeading, drawBearingLine, rimMarkers, buildMapBase, drawMap, mapGroundColor, sampleLand, sampleLandAsync, fillBox, drawRails, drawIcon, prepareMapColors, setMapDetail, ICONS } from '/mapview.js';
 import { PIECES, BUILD, TOOLS, CRAFTS, pieceBox, structureBox, structureBoxes, planPiece, isKitPiece } from '/shared/building.js';
 import { CLAIM, HOME_LEVEL_XP, MAX_HOME_LEVEL, HOME_LEVEL_TEXT, homePerks, RAIDS, hourLabel, windowText } from '/shared/claims.js';
 import { VEHICLE_TYPES, HOME_KINDS } from '/shared/world.js';
@@ -1128,9 +1128,9 @@ const PLAYER_OUTFITS = ['swat1', 'swat2', 'james', 'liza', 'remy'];
  * the back and the right thigh. The outfit and skin come from the name, so everyone looks a bit
  * different and always the same to everyone: Rogues in black or punk gear, Contacts in work clothes.
  */
-function makeCharacter(kind, name, look = null) {
+function makeCharacter(kind, name, look = null, identity = name) {
   const g = new THREE.Group();
-  const h = nameHash(kind === 'self' ? (localStorage.getItem('dz_name') || 'you') : name), pick = (list, n) => list[(h >>> n) % list.length];
+  const h = nameHash(kind === 'self' ? (localStorage.getItem('dz_name') || 'you') : identity), pick = (list, n) => list[(h >>> n) % list.length];
   const joint = (x, y, z, parent) => { const j = new THREE.Group(); j.position.set(x, y, z); parent.add(j); return j; };
   const aimPivot = joint(0, 1.3, 0, g);
   const gun = joint(-0.17, -0.06, 0.24, aimPivot);
@@ -1169,6 +1169,7 @@ function releaseCharacter(g) {
   const u = g.userData;
   u.disposed = true;   // (a model still loading for them is thrown away when it arrives)
   disposeActionProps(g);
+  u.rig?.pack?.material.dispose();
   scene.remove(g);
   if (u.label?.material) { u.label.material.map?.dispose(); u.label.material.dispose(); }
   for (const b of u.bars?.children || []) { b.geometry?.dispose(); b.material?.dispose(); }
@@ -1190,17 +1191,19 @@ function dressCharacter(g, look) {
   const pick = (list, n) => list[(h >>> n) % list.length];
   const [lo, ld] = (cleanLook(look) || '').split(':');
   const outfit = kind === 'bot' ? 'swat3' : kind === 'contact' ? pick(['james', 'liza', 'remy'], 5) : lo || pick(PLAYER_OUTFITS, 5);
-  const dye = DYES.find((x) => x.id === ld)?.hex ?? null;
+  // Keep the black Rogue silhouette, with different charcoal, field and slate fabrics.
+  const dye = kind === 'bot' ? pick([null, 0x41433a, 0x38414b, 0x483e35], 9)
+    : DYES.find((x) => x.id === ld)?.hex ?? null;
   g.userData.lookKey = look || '';
   const old = g.userData.rig;
   const token = (g.userData.dressToken = (g.userData.dressToken || 0) + 1);
   attachPerson(g, outfit, {
-    dye,
+    pack: kind !== 'contact', dye, npc: kind === 'bot' || kind === 'contact' || kind === 'local',
     onReady: (rig) => {
       if (token !== g.userData.dressToken) { g.remove(rig.model); return; }   // dressed again meanwhile
       if (old) { old.mixer.stopAllAction(); g.remove(old.model); old.model.traverse((o) => { if (o.isMesh) o.material.dispose(); }); }
       const back = hangFrom(rig, 'Chest', g, [0, 0.95, 0]);
-      for (const [i, sl] of g.userData.sling.entries()) { sl.position.copy(d.slingAt[i]); sl.position.y -= 0.95; back.add(sl); }
+      for (const [i, sl] of g.userData.sling.entries()) { sl.position.copy(d.slingAt[i]); sl.position.y -= 0.95; if (rig.pack) sl.position.z -= 0.06; back.add(sl); }
       hangFrom(rig, 'UpperLegR', g, [-0.1, 0.9, 0]).add(g.userData.holster);
       g.remove(d.thigh);
       g.userData.rig = rig;
@@ -1552,7 +1555,7 @@ function updateCharacterMesh(g, c, dt) {
     // (a pistol: the clips show the shot and the reload; the reload as far as gunPose last worked it out)
     const shot = u.firedAt && now - u.firedAt < 1000 ? (now - u.firedAt) / 1000 : null;
     const reload = u.rlEnd && now < u.rlEnd ? 1 - (u.rlEnd - now) / u.rlDur : -1;
-    const fine = animatePerson(g, u.rig, { speed: still || act ? 0 : Math.hypot(u.vx, u.vz), fwd: still ? 0 : fwd, side: still ? 0 : side, crouch: crouched || !!kneel, seated, armed, pistol, shot, reload, aiming: aimNow && !act, pitch: act ? 0 : pitch, detail }, adt);
+    const fine = animatePerson(g, u.rig, { speed: still || act ? 0 : Math.hypot(u.vx, u.vz), fwd: still ? 0 : fwd, side: still ? 0 : side, crouch: crouched || !!kneel, seated, armed, pistol, shot, reload, aiming: aimNow && !act, pitch: act ? 0 : pitch, busy: !!(act || still || c.sw || c.dead), distance: cd, detail }, adt);
     if (fine && u.hitAt && now - u.hitAt < 380) flinch(g, u.rig, Math.sin(Math.min(1, (now - u.hitAt) / 380) * Math.PI), u.hitSide);
     // (On a board, `ap` says whether they're kicking: rolling slowly, or speeding up.)
     const skateP = act === 'skate' && rv ? ((rv.sndSp ?? 0) < 8 && (rv.sndAcc ?? 0) > 0.3 ? 1 : 0) : 0;
@@ -1919,7 +1922,7 @@ const mmTerrain = { canvas: null, x: 0, z: 0, span: 1 };
 const MM_HIDE = new Set(['furn', 'yard', 'encamp', 'tree', 'pine', 'scrub', 'bush', 'cactus', 'boulder', 'rock', 'canopy', 'caveroof', 'rail', 'border', 'cover', 'terminal', 'pole', 'fence', 'marker', 'windsock', 'deckslab']);
 function drawMinimap() {
   const c = $('minimap'), g = c.getContext('2d');
-  const R = 100, view = 80;   // metres shown radius
+  const R = 100, view = state.me?.boat ? 160 : 80;   // wider view when travelling
   // Drawn at the screen's own pixel density (sharp on a phone), in a 200-unit frame.
   const css = c.clientWidth || 200, want = Math.round(css * Math.min(3, window.devicePixelRatio || 1));
   if (c.width !== want) { c.width = want; c.height = want; mmTerrain.canvas = null; }
@@ -1930,7 +1933,7 @@ function drawMinimap() {
   g.save();
   g.beginPath(); g.arc(R, R, R, 0, Math.PI * 2); g.clip();
   // Terrain layer (re-rendered when you've moved a bit).
-  if (!mmTerrain.canvas || Math.hypot(state.x - mmTerrain.x, state.z - mmTerrain.z) > 12) {
+  if (!mmTerrain.canvas || mmTerrain.span !== view * 2.4 || Math.hypot(state.x - mmTerrain.x, state.z - mmTerrain.z) > view * 0.15) {
     const N = 72;   // ground samples across (about 2.7 m each, smoothed)
     mmTerrain.canvas ??= Object.assign(document.createElement('canvas'), { width: N, height: N });
     const tg = mmTerrain.canvas.getContext('2d');
@@ -1952,9 +1955,10 @@ function drawMinimap() {
   const mmRoads = state.map.roadsNear(state.x, state.z, view * 1.42);
   drawRails(g, state.map, X, Z, k, state.x - view * 1.42, state.z - view * 1.42, state.x + view * 1.42, state.z + view * 1.42);
   g.lineCap = 'round';
-  for (const r of [...mmRoads].sort((a, b) => (a.hw ? 1 : 0) - (b.hw ? 1 : 0))) {
-    g.strokeStyle = r.dirt ? '#b08d58' : r.hw ? '#f0b54a' : (r.width || 12) >= 8 ? '#e4ddcc' : '#c9c2b0';
-    g.lineWidth = Math.max(2.5, (r.width || 12) * k);
+  const roads = [...mmRoads].sort((a, b) => Number(!!a.hw) - Number(!!b.hw));
+  for (const outline of [true, false]) for (const r of roads) {
+    g.strokeStyle = outline ? '#192a30' : r.dirt ? '#b08d58' : r.hw ? '#f0b54a' : (r.width || 12) >= 8 ? '#e4ddcc' : '#c9c2b0';
+    g.lineWidth = Math.max(3, (r.width || 12) * k) + (outline ? 2.6 : 0);
     g.beginPath(); g.moveTo(X(r.x1), Z(r.z1)); g.lineTo(X(r.x2), Z(r.z2)); g.stroke();
   }
   for (const b of state.map.grid.near(state.x, state.z, view * 1.42)) {
@@ -1962,7 +1966,7 @@ function drawMinimap() {
     g.fillStyle = b.type === 'housewall' && b.houseId === state.houseId ? '#4fbf6a' : MM_COLORS[b.type] || '#3a3f44';
     fillBox(g, b, X, Z, 1.5);
   }
-  // Street names, inside the roads themselves (the road you're on first, then the longest; up to four,
+  // Street names, inside the roads themselves (one on compact screens, up to four elsewhere,
   // none over another): a strip of the road's own colour along it, the name in dark letters, never
   // upside down.
   {
@@ -1982,10 +1986,10 @@ function drawMinimap() {
       if (d < md) { md = d; mine = r.name; }
     }
     const order = [...best.entries()].sort((p, q) => (q[0] === mine) - (p[0] === mine) || q[1].len - p[1].len);
-    const fsz = Math.round(9.5 * Math.min(fs, 1.5) * 10) / 10, taken = [];
+    const fsz = Math.round(9.5 * fs * 10) / 10, taken = [[R - 16, R - 16, 32, 32]];
     g.font = `700 ${fsz}px 'Atkinson Hyperlegible', Segoe UI, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
     for (const [name, e] of order) {
-      if (taken.length >= 4) break;
+      if (taken.length >= (css < 125 ? 2 : 5)) break;
       const text = short(name), w = g.measureText(text).width + 8, h = Math.max(fsz + 4, (e.r.width || 8) * k);
       if (w > e.len * 1.6) continue;   // (a short piece of road: the name would hang well off it)
       let a = e.a; if (a > Math.PI / 2) a -= Math.PI; else if (a < -Math.PI / 2) a += Math.PI;
@@ -2002,12 +2006,31 @@ function drawMinimap() {
   }
   // Icons (mapview.js ICONS: the big map's key says what each one is). In view, where they are;
   // off the edge, pinned to the rim in their direction.
-  const IS = 5.5 * Math.min(fs, 1.6), now = performance.now();
-  const icon = (x, z, key, color = null, sz = IS) => drawIcon(g, X(x), Z(z), key, sz, color);
+  // Facing sector, then the direct bearing to your personal pin. Neither
+  // changes the north-up projection or implies a road route.
+  g.save();
+  g.translate(R, R); g.rotate(Math.PI - state.yaw);
+  g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, R * 0.74, -2.16, -0.98); g.closePath();
+  g.fillStyle = 'rgba(83,211,255,0.24)'; g.fill();
+  g.lineWidth = 1.5; g.strokeStyle = 'rgba(163,228,255,0.55)'; g.stroke();
+  g.restore();
+  if (state.waypoint) {
+    const dx = X(state.waypoint.x) - R, dz = Z(state.waypoint.z) - R;
+    const f = Math.min(1, (R - 10) / (Math.hypot(dx, dz) || 1));
+    drawBearingLine(g, R, R, R + dx * f, R + dz * f, fs * 0.85);
+  }
+  const IS = 6.4 * fs, now = performance.now(), rim = [], reserved = [];
+  const icon = (x, z, key, color = null, sz = IS) => {
+    const px = X(x), py = Z(z), distance = Math.hypot(px - R, py - R);
+    if (distance > R + sz) return;
+    if (distance > R - 40) reserved.push({ x: px, y: py, r: sz });
+    drawIcon(g, px, py, key, sz, color);
+  };
   const edge = (x, z, key, sz = IS) => {
-    const dx = x - state.x, dz = z - state.z, d = Math.hypot(dx, dz);
-    if (d * k < R - sz - 2) return icon(x, z, key, null, sz);
-    drawIcon(g, R + dx / d * (R - sz - 2), R + dz / d * (R - sz - 2), key, sz * 0.85);
+    const dx = x - state.x, dz = z - state.z, distance = Math.hypot(dx, dz);
+    if (distance * k < R - sz - 4) return icon(x, z, key, null, sz);
+    const r = key === 'waypoint' ? sz : sz * 0.88, scale = (R - r - 5) / distance;
+    rim.push({ x: R + dx * scale, y: R + dz * scale, key, r, distance });
   };
   for (const ct of state.map.contacts) if (Math.abs(ct.x - state.x) < view * 1.5 && Math.abs(ct.z - state.z) < view * 1.5) icon(ct.x, ct.z, 'trader');
   for (const p of state.pings) if (p.until > now) icon(p.x, p.z, p.objective ? 'objective' : 'ping', null, IS * 0.85);
@@ -2047,7 +2070,6 @@ function drawMinimap() {
   const hp0 = homePos();
   if (hp0) edge(hp0.x, hp0.z, 'home');
   for (const h of state.me?.hideouts || []) edge(h.x, h.z, 'hideout', IS * 0.85);
-  if (state.waypoint) edge(state.waypoint.x, state.waypoint.z, 'waypoint');
   { const tt = state.me?.tut; if (tt && !tt.done && tt.target) edge(tt.target.x, tt.target.z, 'objective'); }
   // Crewmates: a green dot when they're in view; further off, a green arrow on the rim pointing at
   // them, with their name and how far. Live position when they're near, else the crew update (5 s).
@@ -2062,7 +2084,8 @@ function drawMinimap() {
     g.fillStyle = '#7dff9a'; g.strokeStyle = '#0f1218'; g.lineWidth = 1.5;
     g.beginPath(); g.moveTo(7, 0); g.lineTo(-7, -7); g.lineTo(-3, 0); g.lineTo(-7, 7); g.closePath(); g.fill(); g.stroke();
     g.restore();
-    crewChips.push({ text: `${m.name.slice(0, 8)} ${distText(d)}`, x: R + ux * (R - 40), y: R + uz * (R - 34) });
+    reserved.push({ x: ex, y: ez, r: 9 });
+    if (css >= 150) crewChips.push({ text: `${m.name.slice(0, 8)} ${distText(d)}`, x: R + ux * (R - 40), y: R + uz * (R - 34) });
   }
   g.font = `700 ${Math.round(11 * fs)}px 'Atkinson Hyperlegible', Segoe UI, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
   const chipBoxes = [];
@@ -2073,25 +2096,35 @@ function drawMinimap() {
     // Kept whole inside the round minimap: as wide as the circle allows at that height.
     const far = Math.max(Math.abs(y0 - R), Math.abs(y0 + h - R)), half = Math.sqrt(Math.max(0, R * R - far * far)) - 3;
     const x0 = Math.max(R - half, Math.min(R + half - w, cc.x - w / 2));
+    if (w > half * 2 || (y0 < R + 16 && y0 + h > R - 16 && x0 < R + 16 && x0 + w > R - 16)) continue;
     chipBoxes.push([x0, y0, w, h]);
     g.fillStyle = '#0f1218'; g.beginPath(); g.roundRect(x0, y0, w, h, 5); g.fill();
     g.strokeStyle = '#7dff9a'; g.lineWidth = 1; g.stroke();
     g.fillStyle = '#ffffff'; g.fillText(cc.text, x0 + w / 2, y0 + h / 2 + 0.5);
   }
-  // (No road names here: the road you're on is in the banner at the top, and the big map has them all.)
-  g.textBaseline = 'alphabetic';
-  g.translate(R, R);
-  g.rotate(-state.yaw + Math.PI);
-  g.fillStyle = '#5aa8ff';
-  g.beginPath(); g.moveTo(0, -7); g.lineTo(5, 6); g.lineTo(-5, 6); g.closePath(); g.fill();
+  // North stays marked by a red tick when a pin needs the letter’s space.
+  g.strokeStyle = '#0c1824'; g.lineWidth = 7;
+  g.beginPath(); g.arc(R, R, R - 1, 0, Math.PI * 2); g.stroke();
+  for (let i = 0; i < 24; i++) {
+    const a = i * Math.PI / 12, dx = Math.sin(a), dy = -Math.cos(a);
+    const inner = i % 6 ? 95 : 91;
+    g.beginPath(); g.moveTo(R + dx * inner, R + dy * inner); g.lineTo(R + dx * 99, R + dy * 99);
+    g.lineWidth = i % 6 ? 1.5 : 3; g.strokeStyle = i ? '#c9e1ec' : '#ff7045'; g.stroke();
+  }
+  const nr = 9 * fs;
+  if (state.waypoint) edge(state.waypoint.x, state.waypoint.z, 'waypoint', IS * 1.12);
+  const north = { x: R, y: 6 + nr, r: nr };
+  reserved.push(north);
+  const pins = rimMarkers(rim, reserved, css < 125 ? 5 : 9);
+  const nearNorth = e => Math.hypot(e.x - R, e.y - 6 - nr) < nr + e.r;
+  if (!pins.some(nearNorth) && !reserved.some(e => e !== north && nearNorth(e))) {
+    g.fillStyle = '#101c27'; g.beginPath(); g.arc(R, 6 + nr, nr, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#fff'; g.font = '800 ' + Math.round(11 * fs) + 'px Archivo, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('N', R, 7 + nr);
+  }
+  for (const e of pins) drawIcon(g, e.x, e.y, e.key, e.r);
+  drawHeading(g, R, R, state.yaw, 6.4 * fs);
   g.restore();
-  // North is always straight up (the map never turns; your arrow does): a red N pointer on the rim.
-  const nr = 13 * Math.min(fs, 1.5), ny = 4 + nr;
-  g.fillStyle = '#161a22'; g.beginPath(); g.arc(R, ny, nr, 0, Math.PI * 2); g.fill();
-  g.fillStyle = '#ff4a3a'; g.beginPath(); g.moveTo(R, 0); g.lineTo(R + 6, 8); g.lineTo(R - 6, 8); g.closePath(); g.fill();
-  g.fillStyle = '#ffffff'; g.font = `800 ${Math.round(16 * Math.min(fs, 1.5))}px "Archivo", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText('N', R, ny + 2);
-  g.textBaseline = 'alphabetic';
 }
 
 // ------------------------------------------------------------------ special sights: thermal, spotter, rangefinder, lens glint
@@ -2375,7 +2408,7 @@ function handle(m) {
           state.bots.set(b.id, rec);
         }
         if (!rec) {
-          rec = { mesh: makeCharacter('bot', b.name || 'Rogue') };
+          rec = { mesh: makeCharacter('bot', b.name || 'Rogue', null, String(b.id)) };
           rec.mesh.position.set(b.x, ground(b.x, b.z), b.z);
           setCharacterGun(rec.mesh, { a: b.kind === 'hvt' ? 'dmr' : 'carbine', paint: 'factory' });
           if (b.kind === 'hvt') rec.mesh.scale.setScalar(1.15);
@@ -3618,6 +3651,9 @@ function openMapScreen(mode, opts = null) {
   state.deployOpts = opts || state.deployOpts;
   state.mapPick = null; state.mapHover = null;
   $('mapscreen').hidden = false;
+  $('mapscreen').dataset.mode = mode;
+  $('mapLocate').hidden = mode !== 'view' && mode !== 'travel';
+  $('mapscreen').querySelector('aside').scrollTop = 0;
   document.exitPointerLock?.();
   if (mode === 'view' || mode === 'travel') { mapView.cx = state.x; mapView.cz = state.z; mapView.zoom = 14; }
   else if (mode === 'taxi') { mapView.cx = state.x; mapView.cz = state.z; mapView.zoom = 1.4; }   // most of the county, centred on you   // close enough to read the street names around you
@@ -3627,6 +3663,7 @@ function openMapScreen(mode, opts = null) {
 function closeMapScreen() {
   state.mapOpen = false;
   $('mapscreen').hidden = true;
+  mapTouches.clear(); mapDrag = mapPinch = null;
   if (state.mapMode === 'view' || state.mapMode === 'travel' || state.mapMode === 'taxi') lockPointer();
 }
 const HOME_ICONS = { house: '🏠', cave: '⛰', rockfort: '🪨', treehut: '🌳', boathouse: '⚓' };
@@ -3723,17 +3760,16 @@ function mapOptions() {
 }
 function renderMapScreen() {
   if (!state.mapOpen || !state.map) return;
-  const titles = { taxi: state.taxi ? `Helicopter from ${state.taxi.fromName}` : 'Helicopter', first: 'Where do you want to start?', redeploy: state.killedBy ? `Killed by ${state.killedBy} — redeploy` : 'Deploy', travel: 'Fast travel (from your stash house)', view: 'Map' };
+  const titles = { taxi: state.taxi ? `Helicopter from ${state.taxi.fromName}` : 'Helicopter', first: 'Choose a start', redeploy: state.killedBy ? `Killed by ${state.killedBy} — redeploy` : 'Deploy', travel: 'Fast travel (from your stash house)', view: 'Map' };
   const notes = {
-    first: 'Pick a town, or a landing zone out in the woods. Then find somewhere to call home and plant your claim marker: a house, cave, fish camp, old RV or houseboat, or open ground.',
+    first: 'Choose a town or a landing zone in the woods. You can claim a home after you arrive.',
     redeploy: 'You dropped everything you carried in a bag where you fell. Level, unlocks and your stash are safe. Come back at your stash house, a hideout or any town, but nothing inside the red circle round where you died for 5 minutes. From your stash house, fast travel takes you to landing zones and your crew.',
     travel: 'Fast travel goes out from your stash house to your hideouts, Contacts you have found, landing zones (tap one on the map for an exact one) and your crew. Getting loot home is still on foot. Not within about a mile of where you last died for 5 minutes, and joining your crew works once every 5 minutes.',
     taxi: `Pick where to fly. You jump from ${feet(HELI.airTaxi.jump.alt, 50)} over a random spot ${distText(HELI.airTaxi.dropMin)}–${distText(HELI.airTaxi.dropMax)} out from it and steer down by parachute or squirrel suit, so nobody can camp it. It lands here in 20 seconds: stay on the pad (leave, go down or get shot at and it turns back, no charge). You pay when you board; crewmates on the pad ride free. No freight. You have $${state.taxi?.cash ?? 0}.${state.taxi?.readyIn ? ` The pilot can fly again in ${Math.ceil(state.taxi.readyIn / 1000)}s.` : ''}`,
-    view: 'Orange ring 🔥 the hot zone (the faint ring a mile out: no taxi drops, fast travel or respawns inside it) · orange ● its crates · green ● its pickup point · Gold ◆ contracts · red ● supply drops · red ◆ extraction flares and lit-up enemies · orange ◆ enemy stash houses you hacked · blue ✦ Contacts (dim = undiscovered) · green = home & squad · purple ◆ world events · small blue ● ⚓ river landings · pale green ◆ 🏕 swamp camps (by boat). Call extraction at any Contact or landing zone.',
+    view: '',
   };
   $('mapTitle').textContent = titles[state.mapMode];
   $('mapNote').textContent = notes[state.mapMode];
-  if (state.mapMode === 'view') $('mapNote').textContent = '';   // (what's on the map: the key below the list)
   if (state.mapMode === 'first' || state.mapMode === 'redeploy') $('mapNote').textContent += ' Tap a spot on the map to pick it.';
   if (state.mapMode === 'redeploy') {
     const rs = respawnLeft();
@@ -3762,14 +3798,25 @@ function renderMapScreen() {
   if (state.mapMode === 'view') {
     const pad = state.inputMode === 'pad';
     const touchy = document.body.classList.contains('touchui');
-    list.append(Object.assign(document.createElement('div'), { className: 'mapnote', textContent: pad ? 'The cross in the middle is your pointer: slide the map with the right stick, zoom with LT / RT.' : touchy ? 'Tap to set a waypoint. Drag to move, pinch (or + and −) to zoom.' : 'Click the map to set a waypoint, right-click to ping your crew. Drag to move, wheel to zoom.' }));
-    // With a controller the cross in the middle is the pointer, so these buttons are how you mark it. With a
-    // mouse or a finger you just click or tap the map, so they'd only repeat that: a ping at the waypoint instead.
+    if (state.waypoint) {
+      const dx = state.waypoint.x - state.x, dz = state.waypoint.z - state.z;
+      const pin = btn('Waypoint', () => {
+        mapView.cx = state.waypoint.x; mapView.cz = state.waypoint.z;
+        mapView.zoom = Math.max(14, mapView.zoom);
+        drawMapCanvas();
+      }, 'mapPin');
+      pin.title = 'Show waypoint';
+      pin.append(Object.assign(document.createElement('strong'), { textContent: distText(Math.hypot(dx, dz)) + ' · ' + bearing(dx, dz) }));
+      const actions = document.createElement('div'); actions.className = 'mapActions';
+      actions.append(btn('Ping crew', () => mapPing(state.waypoint.x, state.waypoint.z)), btn('Clear pin', () => setWaypoint(null)));
+      list.append(pin, actions);
+    }
+    const hint = pad ? 'Move the cross with the right stick. Zoom with LT and RT.' :
+      touchy ? 'Tap to set a waypoint. Drag to pan or pinch to zoom.' : 'Click to set a waypoint. Right-click to ping your crew. Scroll to zoom.';
+    list.append(Object.assign(document.createElement('div'), { className: 'mapnote', textContent: hint }));
     if (pad) list.append(btn('Set waypoint here (Ⓧ)', () => setWaypoint(mapView.cx, mapView.cz), 'gsweapon'), btn('Ping crew here (Ⓨ)', () => mapPing(mapView.cx, mapView.cz), 'gsweapon'));
-    else if (state.waypoint) list.append(btn('Ping crew at the waypoint', () => mapPing(state.waypoint.x, state.waypoint.z), 'gsweapon'));
-    if (state.waypoint) list.append(btn('Clear waypoint', () => setWaypoint(null), 'gsweapon'), btn('Show waypoint', () => { mapView.cx = state.waypoint.x; mapView.cz = state.waypoint.z; drawMapCanvas(); }, 'gsweapon'));
   }
-  if (state.mapMode === 'view' || state.mapMode === 'travel' || state.mapMode === 'taxi') list.append(btn('Close', closeMapScreen));
+  if (['view', 'travel', 'taxi'].includes(state.mapMode)) list.append(btn('Close', closeMapScreen, 'ghost mapDismiss'));
   drawMapCanvas();
 }
 setInterval(() => {
@@ -3786,6 +3833,7 @@ function drawMapCanvas() {
   const w = cv.clientWidth, h = cv.clientHeight, dpr = Math.min(devicePixelRatio || 1, 2.5);
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   cv._dpr = dpr;
+  if (!w || !h || !state.mapBase) return;
   const map = state.map, markers = [];
   const dim = new Set(state.me?.discovered || []);
   for (const c of map.contacts) markers.push({ x: c.x, z: c.z, icon: 'trader', color: dim.has(c.id) ? null : '#3a5560', size: 5 });
@@ -3846,17 +3894,24 @@ function drawMapCanvas() {
   for (const h of state.me?.hideouts || []) markers.push({ x: h.x, z: h.z, icon: 'hideout', size: 6, label: `Hideout ${h.n}`, labelMin: 0 });
   for (const o of mapOptions()) { if (o.noMarker) continue; const hl = state.mapHover?.label === o.label; markers.push({ x: o.x, z: o.z, color: o.color, size: 6, highlight: hl, label: hl ? o.label : '' }); }
   if (state.mapPick) markers.push({ x: state.mapPick.x, z: state.mapPick.z, kind: 'diamond', color: '#ff7a1a', size: 10, highlight: true, label: state.mapPick.label.replace(/^\S+ /, '') });
-  if (state.waypoint) markers.push({ x: state.waypoint.x, z: state.waypoint.z, icon: 'waypoint', size: 8, label: `Waypoint · ${distText(Math.hypot(state.waypoint.x - state.x, state.waypoint.z - state.z))}` });
+  const tutorial = state.me?.tut;
+  if (state.mapMode === 'view' && tutorial?.target && !tutorial.done)
+    markers.push({ x: tutorial.target.x, z: tutorial.target.z, icon: 'objective', size: 7, label: tutorial.target.label || 'Tutorial', labelMin: 0.08 });
+  if (state.waypoint && !deploying) markers.push({ x: state.waypoint.x, z: state.waypoint.z, icon: 'waypoint', size: 9, label: `Waypoint · ${distText(Math.hypot(state.waypoint.x - state.x, state.waypoint.z - state.z))}` });
   if (state.me && !state.me.dead) markers.push({ x: state.x, z: state.z, kind: 'player', yaw: state.yaw, color: '#5aa8ff', size: 7 });
   // The road you're on is always named on the map, whatever the zoom.
   const here = state.me && !state.me.dead ? state.map.roadsNear(state.x, state.z, 25).filter((r) => r.name).sort((a, b) => distToSeg(state.x, state.z, a) - distToSeg(state.x, state.z, b))[0] : null;
   state.mapProj = drawMap(cv, map, state.mapBase, mapView, markers, here ? here.name : null);
   renderMapKey(state.mapProj.keys);
-  if (state.mapMode === 'view') {
-    // The pointer for the controller: waypoints and pings go where the cross is.
+  if (state.mapMode === 'view' && state.inputMode === 'pad') {
+    // A hollow reticle keeps the player visible when centered.
     const g = cv.getContext('2d'), cx = cv.clientWidth / 2, cy = cv.clientHeight / 2;
-    g.strokeStyle = '#000'; g.lineWidth = 4; g.beginPath(); g.moveTo(cx - 12, cy); g.lineTo(cx + 12, cy); g.moveTo(cx, cy - 12); g.lineTo(cx, cy + 12); g.stroke();
-    g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.beginPath(); g.moveTo(cx - 11, cy); g.lineTo(cx + 11, cy); g.moveTo(cx, cy - 11); g.lineTo(cx, cy + 11); g.stroke();
+    g.beginPath();
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      g.moveTo(cx + 14 * dx, cy + 14 * dy); g.lineTo(cx + 22 * dx, cy + 22 * dy);
+    }
+    g.strokeStyle = '#000'; g.lineWidth = 4; g.stroke();
+    g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke();
   }
 }
 /** The map key, beside the map (not over it): each icon and ring that's on screen right now, and what it is. */
@@ -3883,15 +3938,16 @@ function renderMapKey(keys) {
   for (const [color, label] of rings) row((g) => { g.strokeStyle = color; g.lineWidth = 2.5; g.beginPath(); g.arc(12, 12, 8, 0, Math.PI * 2); g.stroke(); }, label);
 }
 $('mapcanvas').addEventListener('click', (e) => {
-  if (!state.mapProj) return;
+  if (!state.mapProj || !state.mapOpen) return;
   const r = e.target.getBoundingClientRect();
   const w = state.mapProj.toWorld(e.clientX - r.left, e.clientY - r.top);
+  // The whole-county view has margins on a non-square screen.
+  if (!insideCounty(w) || mapDragMoved) return;
+  if (state.mapMode === 'view') { setWaypoint(w.x, w.z); return; }
   // Pick the nearest option within ~20 px.
   let best = null, bd = 20 / state.mapProj.k;
   for (const o of mapTargets()) { const d = Math.hypot(o.x - w.x, o.z - w.z); if (d < bd) { bd = d; best = o; } }
-  if (state.mapMode === 'view') { if (!mapDragMoved) setWaypoint(w.x, w.z); return; }
-  if (mapDragMoved) return;
-  if (best) { state.mapPick = best; renderMapScreen(); $('mapList').scrollTop = 0; }
+  if (best) { state.mapPick = best; renderMapScreen(); $('mapList').closest('aside').scrollTop = 0; }
   else if (state.mapMode === 'first') {
     // Clicking a specific free house on the map claims that one.
     let bh = null, bhd = 30 / state.mapProj.k;
@@ -3899,55 +3955,70 @@ $('mapcanvas').addEventListener('click', (e) => {
     if (bh !== null) send({ t: 'deploy', kind: 'claim', id: bh });
   }
 });
-$('mapcanvas').addEventListener('wheel', (e) => { e.preventDefault(); mapView.zoom = Math.max(1, Math.min(60, mapView.zoom * (e.deltaY < 0 ? 1.25 : 0.8))); drawMapCanvas(); }, { passive: false });
-let mapDrag = null, mapDragMoved = false;
-// Two fingers: pinch to zoom, keeping the spot between them under your fingers. One: drag.
-const mapTouches = new Map();
-let mapPinch = null;
-$('mapcanvas').addEventListener('pointerdown', (e) => {
-  mapTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (mapTouches.size === 2) {
-    const [a, b] = [...mapTouches.values()], r = $('mapcanvas').getBoundingClientRect();
-    const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
-    mapPinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, zoom: mapView.zoom, w: state.mapProj?.toWorld(mx, my) };
-    mapDrag = null; mapDragMoved = true;
-    return;
-  }
-  mapDrag = { x: e.clientX, y: e.clientY, cx: mapView.cx, cz: mapView.cz }; mapDragMoved = false;
-});
-$('mapcanvas').addEventListener('pointermove', (e) => {
-  if (!mapTouches.has(e.pointerId)) return;
-  mapTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (!mapPinch || mapTouches.size < 2 || !state.mapProj) return;
-  const [a, b] = [...mapTouches.values()], r = $('mapcanvas').getBoundingClientRect();
-  const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
-  mapView.zoom = Math.max(1, Math.min(60, mapPinch.zoom * Math.hypot(a.x - b.x, a.y - b.y) / mapPinch.d));
-  drawMapCanvas();
-  if (mapPinch.w) {   // slide so the place you pinched on stays between your fingers
-    const now = state.mapProj.toWorld(mx, my);
-    mapView.cx += mapPinch.w.x - now.x; mapView.cz += mapPinch.w.z - now.z;
-    drawMapCanvas();
-  }
-});
-for (const ev of ['pointerup', 'pointercancel']) $('mapcanvas').addEventListener(ev, (e) => {
-  mapTouches.delete(e.pointerId);
-  if (mapTouches.size < 2) mapPinch = null;
-  if (mapTouches.size === 1) { const [t] = [...mapTouches.values()]; mapDrag = { x: t.x, y: t.y, cx: mapView.cx, cz: mapView.cz }; }
-});
-$('mapcanvas').addEventListener('contextmenu', (e) => {
+const insideCounty = p => Math.max(Math.abs(p.x), Math.abs(p.z)) <= state.map.half;
+const mapCanvas = $('mapcanvas');
+mapCanvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  if (state.mapMode !== 'view' || !state.mapProj) return;
-  const r = e.target.getBoundingClientRect(), w = state.mapProj.toWorld(e.clientX - r.left, e.clientY - r.top);
-  mapPing(w.x, w.z);
+  if (!state.mapProj) return;
+  const r = mapCanvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  zoomAt(mapView, state.map.size, r.width, r.height, mapView.zoom * (e.deltaY < 0 ? 1.25 : 0.8), x, y, state.mapProj.toWorld(x, y));
+  drawMapCanvas();
+}, { passive: false });
+
+let mapDrag = null, mapDragMoved = false, mapPinch = null;
+const mapTouches = new Map();
+function startPan(p) {
+  mapDrag = { x: p.x, y: p.y, cx: mapView.cx, cz: mapView.cz };
+}
+function pinchSpan() {
+  const [a, b] = mapTouches.values(), r = mapCanvas.getBoundingClientRect();
+  return { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 };
+}
+mapCanvas.addEventListener('pointerdown', e => {
+  if (!state.mapProj || e.button !== 0 || mapTouches.size >= 2) return;
+  mapCanvas.setPointerCapture(e.pointerId);
+  const point = { x: e.clientX, y: e.clientY };
+  mapTouches.set(e.pointerId, point);
+  if (mapTouches.size === 2) {
+    const { x, y, d } = pinchSpan();
+    mapPinch = { d, zoom: mapView.zoom, anchor: state.mapProj.toWorld(x, y) };
+    mapDragMoved = true;
+  } else {
+    startPan(point); mapDragMoved = false;
+  }
 });
-addEventListener('pointerup', () => { mapDrag = null; });
-addEventListener('pointermove', (e) => {
-  if (!mapDrag || !state.mapProj || mapPinch) return;
-  if (Math.hypot(e.clientX - mapDrag.x, e.clientY - mapDrag.y) > 6) mapDragMoved = true;
-  mapView.cx = mapDrag.cx - (e.clientX - mapDrag.x) / state.mapProj.k;
-  mapView.cz = mapDrag.cz - (e.clientY - mapDrag.y) / state.mapProj.k;
+mapCanvas.addEventListener('pointermove', e => {
+  if (!mapTouches.has(e.pointerId) || !state.mapProj || !state.mapOpen) return;
+  mapTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (mapPinch) {
+    const { x, y, d } = pinchSpan();
+    zoomAt(mapView, state.map.size, mapCanvas.clientWidth, mapCanvas.clientHeight, mapPinch.zoom * d / mapPinch.d, x, y, mapPinch.anchor);
+  } else {
+    const dx = e.clientX - mapDrag.x, dy = e.clientY - mapDrag.y;
+    if (!mapDragMoved && Math.hypot(dx, dy) <= 6) return;
+    mapDragMoved = true;
+    mapView.cx = mapDrag.cx - dx / state.mapProj.k;
+    mapView.cz = mapDrag.cz - dy / state.mapProj.k;
+  }
   drawMapCanvas();
 });
+for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) mapCanvas.addEventListener(ev, e => {
+  if (!mapTouches.delete(e.pointerId)) return;
+  if (ev !== 'pointerup') mapDragMoved = true;
+  mapPinch = mapDrag = null;
+  if (mapTouches.size) startPan(mapTouches.values().next().value);
+});
+mapCanvas.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  if (state.mapMode !== 'view' || !state.mapProj || e.pointerType === 'touch') return;
+  const r = mapCanvas.getBoundingClientRect(), w = state.mapProj.toWorld(e.clientX - r.left, e.clientY - r.top);
+  if (insideCounty(w)) mapPing(w.x, w.z);
+});
+$('mapLocate').onclick = () => {
+  mapView.cx = state.x; mapView.cz = state.z; mapView.zoom = Math.max(14, mapView.zoom);
+  drawMapCanvas();
+};
+$('mapCounty').onclick = () => { mapView.zoom = 1; drawMapCanvas(); };
 $('mapZoomIn').onclick = () => { mapView.zoom = Math.min(60, mapView.zoom * 1.5); drawMapCanvas(); };
 $('mapZoomOut').onclick = () => { mapView.zoom = Math.max(1, mapView.zoom / 1.5); drawMapCanvas(); };
 // (The window resized or the phone turned with the map open: draw it again at its new size. Left alone it
@@ -6912,7 +6983,13 @@ function frame(now) {
     if (g.visible && u.rig) {
       const now = performance.now(), dt = Math.min(0.1, (now - (u.lastT || now)) / 1000) || 0.016, cd = camera.position.distanceTo(g.position);
       u.lastT = now;
-      animatePerson(g, u.rig, { speed: 0, fwd: 0, side: 0, crouch: false, seated: false, armed: false, pitch: 0, detail: cd < 60 ? 1 : cd < 130 ? 0.3 : 0.1 }, dt);
+      // A town contact acknowledges a visitor within speaking range. Limit
+      // the head turn and let the eyes drift away if the visitor walks behind.
+      const dx = state.x - g.position.x, dz = state.z - g.position.z;
+      const angle = Math.atan2(dx, dz) - g.rotation.y;
+      const attention = dx * dx + dz * dz < 16 && Math.cos(angle) > 0.25
+        ? THREE.MathUtils.clamp(Math.atan2(Math.sin(angle), Math.cos(angle)), -0.76, 0.76) : null;
+      animatePerson(g, u.rig, { attention, distance: cd, speed: 0, fwd: 0, side: 0, crouch: false, seated: false, armed: false, pitch: 0, detail: cd < 60 ? 1 : cd < 130 ? 0.3 : 0.1 }, dt);
     }
   }
   for (const g of dropVis.values()) {

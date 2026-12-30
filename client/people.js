@@ -15,6 +15,7 @@
 // legs bend to keep the feet planted, by IK), both hands on a rifle (arm IK to the grip and the
 // handguard) and a pistol put in the hand that holds it.
 import * as THREE from 'three';
+import { fieldPack } from './fieldpack.js';
 import { GLTFLoader } from '/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from '/addons/utils/SkeletonUtils.js';
 
@@ -45,9 +46,24 @@ const layerOf = (track) => { const b = track.name.split('.')[0].replace(/^mixamo
   return /^(Hips|(Left|Right)(UpLeg|Leg|Foot|ToeBase|Toe_End))$/.test(b) ? 'leg' : /^Spine\d?$/.test(b) ? 'spine' : 'arm'; };
 const LAYERS = ['leg', 'spine', 'arm'];
 let PARTS = null;   // clip name -> { leg, spine, arm } clips (built once, shared by everyone)
+// The upright clips have fists even while strolling. Reuse the rig's relaxed
+// finger rotations from its idle, once per shared clip, never on weapon tracks.
+function openHands(clip) {
+  if (!CLIPS.idle || !/^(u_idle|u_walk|u_jog|u_sprint|u_cidle|u_cwalk|m_swalk_[lr]|m_sjog_[lr])$/.test(clip.name)) return clip.tracks;
+  const tracks = clip.tracks.slice();
+  for (const rest of CLIPS.idle.tracks) {
+    if (!/Hand(Thumb|Index|Middle|Ring|Pinky)\d+\.quaternion$/.test(rest.name)) continue;
+    const i = tracks.findIndex(t => t.name === rest.name);
+    const pose = new THREE.Quaternion().fromArray(rest.values);
+    // A little curl remains when running.
+    if (i >= 0) pose.slerp(new THREE.Quaternion().fromArray(tracks[i].values), /jog|sprint/.test(clip.name) ? 0.34 : 0.13);
+    tracks[i < 0 ? tracks.length : i] = new THREE.QuaternionKeyframeTrack(rest.name, [0], pose.toArray());
+  }
+  return tracks;
+}
 function parts(name) {
   if (!PARTS) PARTS = {};
-  if (!PARTS[name] && CLIPS[name]) { const c = CLIPS[name]; PARTS[name] = Object.fromEntries(LAYERS.map((l) => [l, new THREE.AnimationClip(`${name}:${l}`, c.duration, c.tracks.filter((t) => layerOf(t) === l))])); }
+  if (!PARTS[name] && CLIPS[name]) { const c = CLIPS[name], tracks = openHands(c); PARTS[name] = Object.fromEntries(LAYERS.map((l) => [l, new THREE.AnimationClip(`${name}:${l}`, c.duration, tracks.filter((t) => layerOf(t) === l))])); }
   return PARTS[name];
 }
 // The old bone names the rest of the game uses (slung guns hang off "Chest", the holster off "UpperLegR").
@@ -66,9 +82,12 @@ export function attachPerson(holder, outfit, opts = {}) {
     model.traverse((o) => {
       if (!o.isMesh) return;
       const m = o.material.clone();
-      m.metalness = 0; m.roughness = Math.max(m.roughness, 0.7);   // no environment map out here: shiny reads as black
+      // Let the normal maps catch directional light without a glossy fabric sheen.
+      m.metalness = 0;
+      m.roughness = /hair|head/i.test(m.name) ? 0.63 : 0.84;
+      o.receiveShadow = true;
       // A little lift (from the texture itself), so dark gear isn't a silhouette with the sun behind it.
-      if (m.map) { m.emissiveMap = m.map; m.emissive.setScalar(0.16); }
+      if (m.map) { m.emissiveMap = m.map; m.emissive.setScalar(0.075); }
       // (Where the clothes are meshes of their own, the body mesh is all skin - face, arms, hands - and
       // is never dyed: the skin test let pale hands through, and Liza's came out the colour of her shirt.)
       if (opts.dye != null && m.map && !/hair|lash|head/i.test(m.name) && !/^Ch\d+_Body\d*$/.test(o.name)) dyeClothes(m, opts.dye);
@@ -78,6 +97,15 @@ export function attachPerson(holder, outfit, opts = {}) {
     });
     holder.add(model);
     const rig = setupRig(holder, model);
+    rig.npc = !!opts.npc;
+    rig.pack = opts.pack ? fieldPack(outfit) : null;
+    if (rig.pack) {
+      const y = { james: 1.33, remy: 1.3, liza: 1.275 }[outfit];
+      hangFrom(rig, 'Chest', holder, [0, y, -0.16]).add(rig.pack);
+    }
+    rig.restBlend = 0;
+    rig.stance = 0;
+    rig.lean = rig.bank = rig.gaze = 0;
     opts.onReady?.(rig);
     return rig;
   }).catch((e) => { console.warn('person', outfit, e); opts.onFail?.(); return null; });
@@ -104,13 +132,14 @@ function dyeClothes(m, hex) {
           vec3 dyed = uDye * (0.3 + 1.2 * l);
           diffuseColor.rgb = mix(dyed, c, warm);
         }`)
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance = diffuseColor.rgb * 0.16;');
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance = diffuseColor.rgb * 0.075;');
   };
   m.customProgramCacheKey = () => 'dye';
 }
 
 // Scratch objects (no garbage in the frame loop).
 const V = () => new THREE.Vector3();
+const _tilt = new THREE.Quaternion(), _ankle = V(), _knee = V(), _sole = new THREE.Quaternion();
 const _a = V(), _b = V(), _c = V(), _t = V(), _d = V(), _p = V(), _x = V(), _up = V().set(0, 1, 0), _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _m = new THREE.Matrix4();
 
 function setupRig(holder, model) {
@@ -228,6 +257,7 @@ const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a
  */
 export function animatePerson(holder, rig, st, dt) {
   const { B } = rig;
+  if (rig.pack) rig.pack.visible = !st.seated && st.distance < 30;
   // Far away: animate less often.
   rig.skip += dt;
   if (st.detail < 0.35 && rig.skip < 0.05) return st.detail >= 0.2;
@@ -325,6 +355,23 @@ export function animatePerson(holder, rig, st, dt) {
   }
   const right = _x.set(-1, 0, 0).transformDirection(holder.matrixWorld).clone();
   const fwd = V().set(0, 0, 1).transformDirection(holder.matrixWorld);
+  // The ready pose plants the feet almost 60 cm apart. Bring them in for a
+  // relaxed stance, keeping the soles level. Only solve close by, and leave
+  // the original clip in charge during interactions, rides and combat.
+  const free = !weapon && !crouch && !st.seated && !st.busy;
+  const close = 1 - smooth(9, 17, st.distance ?? 0);
+  rig.stance += ((free && !moving ? close : 0) - rig.stance) * (1 - Math.exp(-dt * (moving ? 18 : 9)));
+  if (rig.stance > 0.01 && free && st.detail >= 0.35) {
+    for (const leg of rig.legs) {
+      const sign = leg === rig.legs[0] ? 1 : -1;
+      leg.foot.getWorldQuaternion(_sole);
+      leg.foot.getWorldPosition(_ankle);
+      _ankle.addScaledVector(right, sign * 0.06 * rig.stance).addScaledVector(fwd, -sign * 0.12 * rig.stance);
+      leg.lo.getWorldPosition(_knee).addScaledVector(fwd, 1.2);
+      ik2(leg.up, leg.lo, leg.tip, _ankle, _knee);
+      setWorldQuat(leg.foot, _sole);
+    }
+  }
   // Crouching: every clip at one height (see HIP_DROP), the feet kept where the clip put them.
   let lower = 0;
   for (const n in rig.w.leg) if (HIP_DROP[n]) lower += HIP_DROP[n] * rig.w.leg[n];
@@ -345,6 +392,42 @@ export function animatePerson(holder, rig, st, dt) {
       const foot = lg.foot.getWorldPosition(V()).addScaledVector(fwd, 0.42 * rig.sk); foot.y += 0.05 * rig.sk + drop;
       const knee = lg.lo.getWorldPosition(V()).addScaledVector(fwd, 1.6); knee.y += 0.6;
       ik2(lg.up, lg.lo, lg.tip, foot, knee);
+    }
+  }
+  // Shift weight into a run or a change of direction without rotating the
+  // root (the server's facing), gun aim or camera.
+  const yaw = holder.rotation.y;
+  const turn = Math.sin(yaw - (rig.lastYaw ?? yaw)) / Math.max(dt, 0.01);
+  rig.lastYaw = yaw;
+  const sprint = smooth(2.4, 6, s);
+  const tilt = !st.busy && !st.aiming && !crouch && !st.seated ? sprint : 0;
+  const settle = 1 - Math.exp(-dt * 9);
+  rig.lean += (tilt * Math.max(-0.04, Math.min(0.09, st.fwd * 0.015)) - rig.lean) * settle;
+  rig.bank += (tilt * Math.max(-0.115, Math.min(0.115, turn * 0.042 + st.side * 0.014)) - rig.bank) * settle;
+  if (!st.aiming && !st.busy && st.detail >= 0.35 && Math.abs(rig.lean) + Math.abs(rig.bank) > 0.003) {
+    _q.setFromAxisAngle(fwd, -rig.bank).multiply(_tilt.setFromAxisAngle(right, -rig.lean));
+    turnWorld(B.Spine, _q);
+  }
+  // Work from the restored clip pose every frame. Ease breathing and glances
+  // away before aiming so the sight line and weapon IK remain stable.
+  const relaxed = !st.busy && !moving && !st.aiming && !st.seated && !(st.reload >= 0) && st.shot == null;
+  rig.restBlend += ((relaxed ? 1 : 0) - rig.restBlend) * Math.min(1, dt * 5);
+  if (rig.restBlend > 0.01 && !st.busy && !st.aiming && st.detail >= 0.35) {
+    const t = rig.t, breath = Math.sin(t * 1.64 + 0.24 * Math.sin(t * 0.7));
+    turnWorld(B.Spine2, _q.setFromAxisAngle(right, breath * rig.restBlend * 0.013));
+    // Relax the wide stance of the unarmed idle. Keep both arms clear of
+    // weapon grips and blend out before a walk or crouch.
+    if (!weapon && !crouch) {
+      const k = rig.restBlend * (1 - rig.ak) * (1 - rig.ck);
+      const sway = Math.sin(t * 0.91) * 0.036;
+      turnWorld(B.LeftArm, _q.setFromAxisAngle(fwd, (-0.09 + sway) * k));
+      turnWorld(B.RightArm, _q.setFromAxisAngle(fwd, (0.09 + sway) * k));
+    }
+    if (rig.npc && B.Neck) {
+      const glance = Math.sin(t * 0.79) * Math.max(0, Math.sin(t * 1.43));
+      const focus = st.attention ?? glance * (weapon ? 0.19 : 0.32);
+      rig.gaze += (focus - rig.gaze) * (1 - Math.exp(-dt * 5));
+      turnWorld(B.Neck, _q.setFromAxisAngle(_up, rig.gaze * rig.restBlend));
     }
   }
   // The spine follows the aim.

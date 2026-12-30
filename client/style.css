@@ -1253,3 +1253,33 @@ body.touchui .tbtn.zoom { right: calc(98px + env(safe-area-inset-right)); bottom
   body.touchui .tbtn.jump { bottom: calc(84px + env(safe-area-inset-bottom)); }
   body.touchui .tbtn.use { bottom: calc(134px + env(safe-area-inset-bottom)); }
 }
+
+/* County map and navigation. The map keeps its share of the viewport even
+   with a high-DPI canvas or a long destination in the scrolling panel. */
+.mapwrap, #mapscreen aside { min-width: 0; }
+.mapwrap { overflow: hidden; border-radius: 9px; background: #0d1014; }
+#mapcanvas { position: absolute; inset: 0; }
+.maptools { position: absolute; top: 8px; left: 8px; display: flex; gap: 5px; }
+.maptools button, .mapzoom button {
+  width: 44px; height: 44px; padding: 0; pointer-events: auto;
+  color: #f0f8ff; background: #101822ed; border: 1px solid #ffffff40;
+  box-shadow: 0 2px 6px #0004; border-radius: 10px; line-height: 1;
+}
+.maptools svg { width: 22px; height: 22px; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 2; }
+#mapLocate { color: #75dcff; }
+#mapscreen .mapnote { color: var(--ink-2); margin: 10px 0; }
+#mapNote:empty { display: none; }
+#mapscreen .mapPin {
+  width: 100%; text-align: left; background: #ff911214; border: 1px solid #fa8e3980;
+  color: #ffab60; border-radius: 10px; font-size: 13px; padding: 9px 12px;
+}
+.mapPin strong { display: block; color: white; font: 700 17px/1.4 var(--font-display); }
+.mapActions { display: flex; gap: 6px; margin-top: 6px; }
+.mapActions button { flex: 1; padding: 6px; font-size: 14px; min-height: 44px; }
+body.touchui #mapscreen[data-mode="view"] .mapDismiss { display: none; }
+body.touchui #mapscreen:is([data-mode="first"], [data-mode="redeploy"]) aside h2#mapTitle { margin-right: 0; min-height: 0; }
+#minimap { border: 1px solid #aac9dbaa; box-shadow: 0 2px 8px #0009; }
+@media (orientation: portrait) and (max-width: 900px) {
+  body.touchui:has(#mapscreen:not([hidden])) #tclose { right: calc(2vw + 18px); top: calc(1vh + 18px); }
+  body.touchui #mapscreen aside h2#mapTitle { min-height: 0; margin-right: 0; }
+}

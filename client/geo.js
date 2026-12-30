@@ -136,3 +136,44 @@ export function roadPoint(map, x, z, reach) {
 }
 // (The outside walls of a building: shared with the map, which stands things against them.)
 export { wallRuns } from '../shared/bldg.js';
+
+/**
+ * Sewn cushion or bag with rounded corners, a tucked seam at each edge and
+ * softer normals across the side. Rings share their vertices. The caller
+ * supplies a local-to-world frame, Y stays vertical. Plain colour buffers only.
+ */
+export function pushPadded(buf, frame, w, h, d, color, radius, closed = false) {
+  const { cx, cz, ca, sa, y0 } = frame;
+  const x = w / 2, z = d / 2, r = Math.min(radius, x * 0.75, z * 0.75);
+  const lip = Math.min(r * 0.55, h * 0.33);
+  const base = buf.pos.length / 3;
+  const ring = (y, inset, ny, shade) => {
+    const a = x - inset, b = z - inset, k = r - inset * 0.65;
+    for (const [px, pz, nx, nz] of [
+      [a, b-k, 1, 0.25], [a, k-b, 1, -0.25], [a-k, -b, 0.25, -1], [k-a, -b, -0.25, -1],
+      [-a, k-b, -1, -0.25], [-a, b-k, -1, 0.25], [k-a, b, -0.25, 1], [a-k, b, 0.25, 1],
+    ]) {
+      const len = Math.hypot(nx, ny, nz);
+      buf.pos.push(cx + px * ca - pz * sa, y0 + y, cz + px * sa + pz * ca);
+      buf.nor.push((nx * ca - nz * sa) / len, ny / len, (nx * sa + nz * ca) / len);
+      buf.col.push(color[0] * shade, color[1] * shade, color[2] * shade);
+    }
+  };
+  // Upholstery rests on a base. Omit the hidden lower bevel and underside.
+  if (closed) ring(0, lip, -1.7, 0.58);
+  ring(closed ? lip : 0, 0, -0.22, closed ? 0.88 : 0.7);
+  ring(h - lip, 0, 0.22, 1);
+  ring(h, lip, 5, 1.04);
+  const sides = closed ? 3 : 2, top = base + sides * 8;
+  for (let j = 0; j < sides; j++) {
+    const start = base + j * 8;
+    for (let i = 0; i < 8; i++) {
+      const a = start + i, b = start + (i + 1) % 8;
+      buf.idx.push(a, b, b + 8, a, b + 8, a + 8);
+    }
+  }
+  for (let i = 1; i < 7; i++) {
+    buf.idx.push(top, top + i, top + i + 1);
+    if (closed) buf.idx.push(base, base + i + 1, base + i);
+  }
+}

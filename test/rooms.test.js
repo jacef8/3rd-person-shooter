@@ -155,16 +155,25 @@ test('a house\'s windows are the same windows from indoors as from outside', () 
   for (const r of walkIn.filter((q) => q.type === 'home').slice(0, 120)) {
     const out = buildChunkBuffers({ boxes: [], bldgs: [{ ...r, furn: furnitureOf(r), roof: null }] });
     if (!out.skyglass || !(out.panes || out.litpanes)) continue;
-    const panes = [];   // outside: a box of glass each (24 corners), dark or with a lamp on behind it
-    for (const g of [out.panes, out.litpanes]) {
-      if (!g) continue;
-      for (let i = 0; i < g.pos.length; i += 72) { let x = 0, y0 = Infinity, y1 = -Infinity, z = 0; for (let k = 0; k < 72; k += 3) { x += g.pos[i + k] / 24; z += g.pos[i + k + 2] / 24; y0 = Math.min(y0, g.pos[i + k + 1]); y1 = Math.max(y1, g.pos[i + k + 1]); } panes.push([x, y0, y1, z]); }
+    // Both sides of a house window are quads. Civic windows still use boxes.
+    function panesOf(g) {
+      if (!g) return [];
+      assert.equal(g.pos.length % 12, 0);
+      const panes = [];
+      for (let i = 0; i < g.pos.length; i += 12) {
+        let x = 0, y0 = Infinity, y1 = -Infinity, z = 0;
+        for (let k = i; k < i + 12; k += 3) {
+          x += g.pos[k] / 4; z += g.pos[k + 2] / 4;
+          y0 = Math.min(y0, g.pos[k + 1]); y1 = Math.max(y1, g.pos[k + 1]);
+        }
+        panes.push([x, y0, y1, z]);
+      }
+      return panes;
     }
+    const panes = [...panesOf(out.panes), ...panesOf(out.litpanes)];
     if (condOf(r) === 2) assert.ok(!out.litpanes, 'nobody is home in a derelict house: no lit windows');
     else if (out.litpanes) lit++;
-    for (let i = 0; i < out.skyglass.pos.length; i += 12) {   // indoors: a flat pane each (4 corners)
-      let x = 0, y0 = Infinity, y1 = -Infinity, z = 0;
-      for (let k = 0; k < 12; k += 3) { x += out.skyglass.pos[i + k] / 4; z += out.skyglass.pos[i + k + 2] / 4; y0 = Math.min(y0, out.skyglass.pos[i + k + 1]); y1 = Math.max(y1, out.skyglass.pos[i + k + 1]); }
+    for (const [x, y0, y1, z] of panesOf(out.skyglass)) {
       const twin = panes.find((p) => Math.hypot(p[0] - x, p[3] - z) < 0.45 && near(p[1], y0, 0.01) && p[2] >= y1 - 0.01);
       assert.ok(twin, `the glass seen from indoors at ${x.toFixed(1)}, ${z.toFixed(1)} is a window outside too`);
       assert.ok(y0 - r.pad > 0.85 && y0 - r.pad < 0.95, 'its sill is at table height above the floor');

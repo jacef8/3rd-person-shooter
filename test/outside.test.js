@@ -233,7 +233,7 @@ test('boarded windows are boarded outside as they are inside: no glass, a sheet 
     if (!wins.length) continue;
     const plain = newBuf(false), glass = newBuf(false);
     pushHouseDetail(plain, glass, r, [0.3, 0.3, 0.3]);
-    const panes = glass.idx.length / 36;
+    const panes = glass.idx.length / 6;   // one outward-facing quad per pane
     assert.equal(panes, wins.filter((w) => !w.board).length, 'a pane of glass for every window that is not boarded, and none for one that is');
     boarded += wins.filter((w) => w.board).length; glazed += panes;
     if (condOf(r) === 0) assert.equal(wins.filter((w) => w.board).length, 0, 'a kept house has all its glass');

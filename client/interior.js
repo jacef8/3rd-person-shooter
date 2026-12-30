@@ -239,6 +239,25 @@ export function wallPanel(f, buf, run, u, out, yc, w, h, color, uv = null, tilt 
   };
   pushQuad(buf, [P(-1, -1), P(1, -1), P(1, 1), P(-1, 1)], color, uv && [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]]);
 }
+// Six pleats replace the six faces of a box. Splay the hem slightly and
+// shade the valleys so the folds stay legible even in the shade.
+function curtain(f, buf, run, center, top, width, drop, color) {
+  const alongX = run.along === 'x', dir = (alongX ? run.n < 0 : run.n > 0) ? -1 : 1;
+  const dark = color.map(c => c * 0.73);
+  const edge = (i, bottom) => {
+    const u = center + dir * (i / 6 - 0.5) * (width + (bottom ? 0.05 : 0));
+    const at = run.at + run.n * (0.08 + (i % 2 ? 0.035 : 0) + (bottom ? 0.045 : 0));
+    const [x, z] = alongX ? f.W(u, at) : f.W(at, u);
+    return [x, bottom ? top - drop : top, z];
+  };
+  let a = edge(0, true), b = edge(0, false);
+  for (let i = 1; i <= 6; i++) {
+    const c = edge(i, true), d = edge(i, false);
+    pushQuad(buf, [a, c, d, b], color, null, i % 2 ? [dark, color, color, dark] : [color, dark, dark, color]);
+    a = c; b = d;
+  }
+}
+
 /** A pane of glass seen from indoors: the sky in the top of it, the green of outdoors lower down. Sized and placed as wallPanel. */
 const SKY_PANE = [1, 1, 1], LAND_PANE = [0.62, 0.68, 0.56];
 function glassPane(f, B, run, u, out, yc, w, h) {
@@ -708,7 +727,7 @@ export function pushRooms(B, r) {
     if (dress < 6) {   // curtains on a rod
       onWall(f, D, run, w.u, 0.09, y + h + 0.14, 0.025, WIN.w + 0.6, 0.025, DARK);
       const open = st.cond ? 0.24 + (wk % 3) * 0.05 : 0.3, drop = y + h + 0.13 - Math.max(fy + 0.12, y - 0.35);
-      for (const k of [-1, 1]) onWall(f, D, run, w.u + k * (WIN.w / 2 + 0.3 - (open + 0.14) / 2), 0.085, y + h + 0.13 - drop, drop, open + 0.14, 0.05, cloth);
+      for (const k of [-1, 1]) curtain(f, D, run, w.u + k * (WIN.w / 2 + 0.3 - (open + 0.14) / 2), y + h + 0.13, open + 0.14, drop, cloth);
     } else if (dress < 9) {   // a blind, let down part of the way
       const let_ = st.cond ? 0.35 + (wk % 5) * 0.14 : 0.45 + (wk % 3) * 0.1, bh = Math.min(h, h * let_);
       onWall(f, D, run, w.u, 0.045, y + h - bh, bh, WIN.w + 0.02, 0.018, st.tone(BLIND));

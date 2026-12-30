@@ -1,8 +1,8 @@
 // Building geometry for the near world (walls, roofs, shop fronts, house trim, furniture) as plain
 // arrays. No three.js and no page here, so the same code runs in a background worker
 // (client/chunkworker.js) as well as on the page (client/worldview.js).
-import { hash, pick, newBuf, pushBox, pushBeam, pushQuad, frameOf, wallRuns } from './geo.js';
-import { styleOf, condOf, wallFinish, ceilingFinish, floorFinish, pushRooms, pushShackRoofFrame, windowsOf, civicRows, shopFront, WIN, PLY } from './interior.js';
+import { hash, pick, newBuf, pushPadded, pushBox, pushBeam, pushQuad, frameOf, wallRuns } from './geo.js';
+import { wallPanel, styleOf, condOf, wallFinish, ceilingFinish, floorFinish, pushRooms, pushShackRoofFrame, windowsOf, civicRows, shopFront, WIN, PLY } from './interior.js';
 import { pushYard, pushOutside } from './exterior.js';
 import { pushCamp } from './camps.js';
 import { displayCase, gunWall, pawnFurniture } from './shopfit.js';
@@ -281,25 +281,49 @@ export function pushFurniture(buf, b) {
   const pick = (list, k = 0) => list[(s >> k) % list.length];
   // A part `w` along by `d` deep, its centre `u` along and `v` out from the middle (back is -D/2).
   const P = (u, v, y0, h, w, d, c) => pushBox(buf, { ang, ca, sa, cx: cx + ca * u - sa * v, cz: cz + sa * u + ca * v, hw: w / 2, hd: d / 2, y0: y + y0, h }, c, 0, true);
+  const pad = (u, v, bottom, h, w, d, color, radius, angle = 0) => {
+    const frame = { cx: cx + ca * u - sa * v, cz: cz + sa * u + ca * v,
+      ca: Math.cos(ang + angle), sa: Math.sin(ang + angle), y0: y + bottom };
+    pushPadded(buf, frame, w, h, d, color, radius);
+  };
   const wood = pick(WOODS), fab = pick(FABRICS, 2);
   if (b.fit === 'pawn' && pawnFurniture(P, b, L, D, H, s)) return;   // (what stands in Lamar's: shopfit.js)
   switch (b.furn) {
     case 'bed': {   // L across the wall, D out into the room
+      // The timber rail, the mattress and the turned-down end of the quilt.
+      const quilt = pick(BLANKETS, 3);
       P(0, 0, 0, 0.32, L, D, wood);
-      P(0, 0.04, 0.32, 0.18, L - 0.08, D - 0.12, WHITE);                          // mattress
-      P(0, 0.22, 0.5, 0.07, L - 0.04, D - 0.5, pick(BLANKETS, 3));                // blanket
-      for (const k of L > 1.5 ? [-L / 4, L / 4] : [0]) P(k, -D / 2 + 0.32, 0.5, 0.13, L > 1.5 ? L / 2 - 0.12 : L - 0.3, 0.4, WHITE);   // pillows
-      P(0, -D / 2 + 0.04, 0, 1.05, L, 0.08, wood);                                // headboard
+      P(0, 0.04, 0.32, 0.18, L - 0.08, D - 0.12, WHITE);
+      pad(0, 0.23, 0.48, 0.095, L - 0.035, D - 0.51, quilt, 0.065);
+      P(0, 0.58 - D / 2, 0.57, 0.026, L - 0.11, 0.14, WHITE);
+      const stripe = quilt.map(v => v * 0.63);
+      const stitch = (u, v) => [cx + ca * u - sa * v, y + 0.578, cz + sa * u + ca * v];
+      for (const offset of [0.21, 0.26, 0.37]) {
+        const v = D / 2 - offset, w = L / 2 - 0.055, d = offset === 0.37 ? 0.035 : 0.009;
+        pushQuad(buf, [stitch(-w, v + d), stitch(w, v + d), stitch(w, v - d), stitch(-w, v - d)], stripe);
+      }
+      for (const k of L > 1.5 ? [-L / 4, L / 4] : [0])
+        pad(k, -D / 2 + 0.32, 0.49, 0.155, L > 1.5 ? L / 2 - 0.12 : L * 0.61, 0.39, WHITE, 0.12, k > 0 ? 0.055 : -0.035);
+      P(0, -D / 2 + 0.04, 0, 1.05, L, 0.08, wood);
+      P(0, -D / 2 + 0.055, 0.98, 0.065, L, 0.11, wood.map(v => v * 1.18));
       break;
     }
     case 'couch':
-    case 'chair':
-      P(0, 0.05, 0.1, 0.32, L, D - 0.1, fab);
-      P(0, -D / 2 + 0.13, 0.1, H - 0.1, L, 0.26, fab);                           // back
-      for (const k of [-1, 1]) P(k * (L / 2 - 0.09), 0.05, 0.1, 0.55, 0.18, D - 0.1, fab);   // arms
-      for (const k of L > 1.2 ? [-L / 4, L / 4] : [0]) P(k, 0.12, 0.42, 0.12, L > 1.2 ? L / 2 - 0.22 : L - 0.4, D - 0.4, fab.map((c) => c * 1.12));   // cushions
-      P(0, 0, 0, 0.1, L - 0.1, D - 0.1, DARK);
+    case 'chair': {
+      const n = L > 1.8 ? 3 : L > 1.2 ? 2 : 1, span = (L - 0.36) / n;
+      P(0, 0, 0, 0.11, L - 0.12, D - 0.12, DARK);
+      P(0, 0.015, 0.1, 0.25, L, D - 0.04, fab.map(c => c * 0.8));
+      P(0, -D / 2 + 0.08, 0.33, H - 0.39, L, 0.16, fab);
+      for (const k of [-1, 1]) pad(k * (L / 2 - 0.09), 0.04, 0.32, 0.33, 0.18, D - 0.08, fab, 0.07);
+      for (let i = 0; i < n; i++) {
+        const u = (i - (n - 1) / 2) * span;
+        pad(u, 0.125, 0.345, 0.145, span - 0.009, D - 0.25, fab.map(c => c * 1.1), 0.055);
+        pad(u, 0.19 - D / 2, 0.465, H - 0.465, span - 0.012, 0.2, fab, 0.065);
+      }
+      if (n > 1 && (s & 3) !== 0)
+        pad((s & 1 ? -1 : 1) * (L / 2 - 0.39), 0.01, 0.48, 0.31, 0.36, 0.17, pick(BLANKETS, 5), 0.075, s & 1 ? -0.24 : 0.24);
       break;
+    }
     case 'table': {
       P(0, 0, H - 0.05, 0.05, L, D, wood);
       for (const a of [-1, 1]) for (const c of [-1, 1]) P(a * (L / 2 - 0.08), c * (D / 2 - 0.08), 0, H - 0.05, 0.07, 0.07, wood);
@@ -467,7 +491,9 @@ export function pushHouseDetail(buf, glass, r, roofColor, litGlass = glass, roof
   // Windows along every wall, clear of the doors and the corners (interior.js windowsOf: the same ones
   // the rooms show from inside). A boarded one is a sheet of plywood on two battens, its frame and sill
   // left round it; a derelict house has lost a shutter here and there.
-  for (const { run, u, y, k, board } of windowsOf(r, frameOf(r), runs)) {
+  const frame = frameOf(r);
+  const reveal = trim.map(v => v * 0.46);
+  for (const { run, u, y, k, board } of windowsOf(r, frame, runs)) {
     const h = WIN.h;
     onRun(buf, run, u, 0.03, y - 0.1, h + 0.2, WIN.w + 0.24, 0.06, trim);       // frame
     if (board) {
@@ -477,13 +503,33 @@ export function pushHouseDetail(buf, glass, r, roofColor, litGlass = glass, roof
     } else {
       // (after dark a lamp is on behind some of them, where somebody still lives: half a kept house's windows, a few of a worn one's)
       const on = r.real && cd < 2 && (k >>> 9) % 100 < (cd ? 22 : 50);
-      onRun(on ? litGlass : glass, run, u, 0.07, y, h, WIN.w, 0.03, PANE);       // glass
-      onRun(buf, run, u, 0.07, y + h / 2 - 0.03, 0.06, WIN.w, 0.035, trim);      // the sash bar
+      // A recessed sash with a dark reveal. The wall hides the backs of the
+      // panes, so spend those faces on the casing and divided lights instead.
+      const face = { along: run.nz ? 'x' : 'z', at: run.at, n: run.nx || run.nz };
+      const mid = y + h / 2;
+      wallPanel(frame, buf, face, u, 0.066, mid, WIN.w + 0.08, h + 0.08, reveal);
+      wallPanel(frame, on ? litGlass : glass, face, u, 0.078, mid, WIN.w, h, PANE);
+      for (const side of [-1, 1]) {
+        wallPanel(frame, buf, face, u + side * (WIN.w / 2 + 0.075), 0.092, mid, 0.09, h + 0.2, trim);
+      }
+      wallPanel(frame, buf, face, u, 0.094, mid, WIN.w, 0.058, trim);
+      if ((seed & 3) !== 0) wallPanel(frame, buf, face, u, 0.093, mid, 0.027, h, trim);
+      // Stagger the shade heights along the street, keeping lit rooms visible.
+      if (!on && (k & 3) !== 0) {
+        const drop = h * (0.12 + 0.09 * ((k >>> 5) % 4));
+        wallPanel(frame, buf, face, u, 0.084, y + h - drop / 2, WIN.w, drop, reveal);
+        wallPanel(frame, buf, face, u, 0.088, y + h - drop, WIN.w, 0.025, sill);
+      }
     }
     onRun(buf, run, u, 0.1, y - 0.16, 0.08, WIN.w + 0.4, 0.16, sill);            // sill
     if (shutters) for (const s of [-1, 1]) {
       if (cd === 2 ? (k >>> (s + 3)) % 3 === 0 : cd === 1 && (k >>> (s + 3)) % 9 === 0) continue;   // (fallen off)
-      onRun(buf, run, u + s * (WIN.w / 2 + 0.36), 0.06, y - 0.05, h + 0.1, 0.42, 0.05, shutters);
+      const center = u + s * (WIN.w / 2 + 0.36);
+      onRun(buf, run, center, 0.06, y - 0.05, h + 0.1, 0.42, 0.05, shutters);
+      const side = { along: run.nz ? 'x' : 'z', at: run.at, n: run.nx || run.nz };
+      for (const row of [0.25, 0.75]) {
+        wallPanel(frame, buf, side, center, 0.092, y + h * row, 0.31, h * 0.5 - 0.08, shutters.map(v => v * 0.66));
+      }
     }
   }
   // The front door (the first one): a porch roof on two posts.
@@ -494,26 +540,52 @@ export function pushHouseDetail(buf, glass, r, roofColor, litGlass = glass, roof
       const u = run.nz ? lx : lz, pw = Math.min(run.len - 0.4, 4.2), py = Math.max(fy + 2.15, (front.top ?? 0) + 0.35), dep = 2.1, pu = pw / 2 - 0.12;
       // A point `out` from the wall and `uu` along it, at height `yy`, in the world.
       const P = (uu, out, yy) => { const lx2 = run.nz ? uu : run.at + run.nx * out, lz2 = run.nz ? run.at + run.nz * out : uu; return [ox + lx2 * ca - lz2 * sa, yy, oz + lx2 * sa + lz2 * ca]; };
-      const deck = weathered(DECK, cd);
+      const deck = weathered(DECK, cd), gable = pw >= 3 && (seed >>> 18) % 3 === 0;
       onRun(buf, run, u, dep / 2 + 0.03, fy - 0.9, 0.93, pw, dep, deck);                                   // the deck, at the floor's level
       for (const [k, top] of [[0, fy - 0.17], [1, fy - 0.37]]) onRun(buf, run, u, dep + 0.2 + k * 0.32, fy - 1.1, top - (fy - 1.1), 1.3, 0.32, deck);   // two steps down
       for (const s of [-1, 1]) {
         onRun(buf, run, u + s * pu, dep - 0.09, fy, py - fy, 0.18, 0.18, trim);                              // a post
         for (const yy of [fy + 0.95, fy + 0.14]) {                                                            // rails: along the side, and across the front to the steps
-          pushBeam(buf, P(u + s * pu, 0.1, yy), P(u + s * pu, dep - 0.09, yy), 0.07, 0.07, trim);
-          pushBeam(buf, P(u + s * pu, dep - 0.09, yy), P(u + s * 0.7, dep - 0.09, yy), 0.07, 0.07, trim);
+          pushBeam(buf, P(u + s * pu, 0, yy), P(u + s * pu, dep - 0.09, yy), 0.07, 0.07, trim, false);
+          pushBeam(buf, P(u + s * pu, dep - 0.09, yy), P(u + s * 0.7, dep - 0.09, yy), 0.07, 0.07, trim, false);
         }
-        for (let t = 0.5; t < dep - 0.3; t += 0.5) pushBeam(buf, P(u + s * pu, t, fy + 0.14), P(u + s * pu, t, fy + 0.95), 0.045, 0.045, trim);   // balusters
-        for (let t = pu - 0.45; t > 0.85; t -= 0.45) pushBeam(buf, P(u + s * t, dep - 0.09, fy + 0.14), P(u + s * t, dep - 0.09, fy + 0.95), 0.045, 0.045, trim);
+        onRun(buf, run, u + s * 0.7, dep - 0.09, fy, 1.02, 0.095, 0.095, trim); // end post at the steps
+        if (gable) {
+          // Braced rails and stone pier bases under the heavier roof.
+          onRun(buf, run, u + s * pu, dep - 0.09, fy, 0.71, 0.34, 0.34, stoop);
+          onRun(buf, run, u + s * pu, dep - 0.09, fy + 0.71, 0.08, 0.39, 0.39, sill);
+          for (const [a, b] of [[fy + 0.14, fy + 0.95], [fy + 0.95, fy + 0.14]]) {
+            pushBeam(buf, P(u + s * pu, 0, a), P(u + s * pu, dep - 0.09, b), 0.055, 0.07, trim, false);
+            pushBeam(buf, P(u + s * pu, dep - 0.09, a), P(u + s * 0.7, dep - 0.09, b), 0.055, 0.07, trim, false);
+          }
+        } else {
+          for (let t = 0.5; t < dep - 0.3; t += 0.5) pushBeam(buf, P(u + s * pu, t, fy + 0.14), P(u + s * pu, t, fy + 0.95), 0.045, 0.045, trim, false);
+          for (let t = pu - 0.45; t > 0.85; t -= 0.45) pushBeam(buf, P(u + s * t, dep - 0.09, fy + 0.14), P(u + s * t, dep - 0.09, fy + 0.95), 0.045, 0.045, trim, false);
+        }
       }
-      // Its roof: shingles sloping down away from the house, on a beam across the posts, boards round the edge.
-      const yIn = py + 0.5, ext = dep + 0.25, e = pw / 2 + 0.2;
+      // Keep both roof styles in the same shingle batch, facing up on every wall.
+      const ext = dep + 0.25, e = pw / 2 + 0.2;
+      const slope = (q) => {
+        const ny = (q[1][2] - q[0][2]) * (q[3][0] - q[0][0]) - (q[1][0] - q[0][0]) * (q[3][2] - q[0][2]);
+        pushQuad(roofBuf || buf, ny >= 0 ? q : [q[0], q[3], q[2], q[1]], roofColor);
+      };
       pushBeam(buf, P(u - pu - 0.1, dep - 0.09, py - 0.1), P(u + pu + 0.1, dep - 0.09, py - 0.1), 0.16, 0.2, trim);
-      const q = [P(u - e, 0, yIn), P(u + e, 0, yIn), P(u + e, ext, py), P(u - e, ext, py)];
-      const ny2 = (q[1][2] - q[0][2]) * (q[3][0] - q[0][0]) - (q[1][0] - q[0][0]) * (q[3][2] - q[0][2]);
-      pushQuad(roofBuf || buf, ny2 >= 0 ? q : [q[0], q[3], q[2], q[1]], roofColor);
-      pushBeam(buf, P(u - e, ext, py - 0.07), P(u + e, ext, py - 0.07), 0.05, 0.2, trim);                    // fascia
-      for (const s of [-1, 1]) pushBeam(buf, P(u + s * e, 0, yIn - 0.07), P(u + s * e, ext, py - 0.07), 0.05, 0.2, trim);
+      if (gable) {
+        const ridge = py + Math.min(0.7, e * 0.35);
+        pushBeam(buf, P(u, 0, ridge), P(u, ext, ridge), 0.13, 0.08, roofColor);
+        pushBeam(buf, P(u, dep - 0.09, py), P(u, dep - 0.09, ridge), 0.12, 0.12, trim);
+        for (const s of [-1, 1]) {
+          const edge = u + s * e;
+          slope([P(u, 0, ridge), P(edge, 0, py), P(edge, ext, py), P(u, ext, ridge)]);
+          pushBeam(buf, P(u, ext, ridge - 0.07), P(edge, ext, py - 0.07), 0.08, 0.2, trim);
+          pushBeam(buf, P(edge, 0, py - 0.07), P(edge, ext, py - 0.07), 0.05, 0.2, trim);
+        }
+      } else {
+        const yIn = py + 0.5;
+        slope([P(u - e, 0, yIn), P(u + e, 0, yIn), P(u + e, ext, py), P(u - e, ext, py)]);
+        pushBeam(buf, P(u - e, ext, py - 0.07), P(u + e, ext, py - 0.07), 0.05, 0.2, trim);
+        for (const s of [-1, 1]) pushBeam(buf, P(u + s * e, 0, yIn - 0.07), P(u + s * e, ext, py - 0.07), 0.05, 0.2, trim);
+      }
     }
   }
 }

@@ -1,7 +1,7 @@
 // The drawn buildings' geometry (client/chunkgeo.js: it runs on the worker thread, and here).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildChunkBuffers, albedoOf, pushHomeRoof, newBuf, COLORS, CEILING, CEILINGS, SHACK_RISE, SHACK_EAVE } from '../client/chunkgeo.js';
+import { pushFurniture, pushHouseDetail, buildChunkBuffers, albedoOf, pushHomeRoof, newBuf, COLORS, CEILING, CEILINGS, SHACK_RISE, SHACK_EAVE } from '../client/chunkgeo.js';
 import { generateMap } from '../shared/world.js';
 
 const near = (a, b, eps = 1e-4) => Math.abs(a - b) < eps;
@@ -64,4 +64,49 @@ test('every walk-in building has a lid over each room, and nothing else is one',
   const lids = map.boxes.filter((b) => b.lid);
   assert.ok(lids.length > 0, 'the made-up town has buildings with ceilings');
   for (const b of lids) assert.ok((b.y0 || 0) > 2 && ['building', 'home', 'barn', 'warehouse', 'civic', 'farmhouse'].includes(b.type), `a lid is a building's, above head height (${b.type} at ${b.y0})`);
+});
+
+test('house glass faces outward on rotated homes and stays within the trim', () => {
+  for (const ang of [0, 0.73]) {
+    const trim = newBuf(), glass = newBuf();
+    const r = { rects: [[-4, -3, 4, 3]], cx: 13, cz: -5, ang, top: 3.4, doors: [], look: 12 };
+    pushHouseDetail(trim, glass, r, [0.3, 0.3, 0.3]);
+    assert.ok(glass.pos.length > 0);
+    assert.equal(glass.idx.length, glass.pos.length / 2);
+    for (let i = 0; i < glass.pos.length; i += 3) {
+      const nx = glass.nor[i], nz = glass.nor[i + 2];
+      const depth = (glass.pos[i] - r.cx) * nx + (glass.pos[i + 2] - r.cz) * nz;
+      assert.ok(near(depth, 4.078) || near(depth, 3.078));
+    }
+  }
+});
+
+test('porch shingles face up on all four walls of a rotated home', () => {
+  const ang = 0.73, ca = Math.cos(ang), sa = Math.sin(ang);
+  for (const [dx, dz] of [[0, 4], [0, -4], [5, 0], [-5, 0]]) {
+    const styles = new Set();
+    for (let look = 1; look <= 12; look++) {
+      const door = { x: dx * ca - dz * sa, z: dx * sa + dz * ca, top: 2.3 };
+      const r = { rects: [[-5, -4, 5, 4]], cx: 0, cz: 0, ang, top: 3.5, doors: [door], look };
+      const roof = newBuf(), glass = newBuf();
+      pushHouseDetail(newBuf(), glass, r, [0.3, 0.3, 0.3], glass, roof);
+      styles.add(roof.idx.length / 6);
+      assert.ok(roof.pos.every(Number.isFinite));
+      for (let i = 1; i < roof.nor.length; i += 3) assert.ok(roof.nor[i] > 0.9);
+    }
+    assert.deepEqual(styles, new Set([1, 2]));
+  }
+});
+
+test('upholstery stays in the furniture buffer with bounded, valid geometry', () => {
+  for (const [furn, fl, fd, h] of [['bed', 1.6, 2.1, 0.6], ['chair', 0.85, 0.85, 0.9], ['couch', 2.1, 0.9, 0.85]]) {
+    const b = newBuf();
+    pushFurniture(b, { furn, fl, fd, h, cx: 2, cz: 3, fr: [Math.sin(0.7), Math.cos(0.7)], fs: 13 });
+    assert.equal(b.pos.length, b.nor.length);
+    assert.equal(b.pos.length, b.col.length);
+    assert.ok(b.idx.length > 0 && b.idx.length <= 600 * 3, furn);
+    assert.ok(b.idx.every(i => i >= 0 && i < b.pos.length / 3));
+    assert.ok(b.pos.every(Number.isFinite) && b.col.every(Number.isFinite));
+    for (let i = 0; i < b.nor.length; i += 3) assert.ok(near(Math.hypot(...b.nor.slice(i, i + 3)), 1));
+  }
 });
