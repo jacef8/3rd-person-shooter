@@ -310,17 +310,19 @@ export function createWorldView(scene, map, { viewRange: view0 = 300, farRange: 
   // down into green river water, and out across it the surface is all sky, with the sun glittering on
   // the ripples. The same water is drawn near and far (so the river has no line across it where the
   // near ground ends); far off the ripples blur into a smooth sheen.
+  const rain = { value: 0 }, wet = { value: 0 };
   const waterTime = { value: 0 };
   // The sky the water shows (at the horizon and overhead): set through the day by daynight.js.
   const waterSky = { horizon: { value: new THREE.Color(SKY_HORIZON) }, zenith: { value: new THREE.Color(SKY_TOP) } };
   const makeWater = () => {
     const m = new THREE.MeshStandardMaterial({ color: 0x1d4c4e, transparent: true, roughness: 0.1, metalness: 0, envMapIntensity: 0, side: THREE.DoubleSide });   // (both sides: seen from below when you dive)
     m.onBeforeCompile = (sh) => {
-      sh.uniforms.uTime = waterTime; sh.uniforms.uSkyH = waterSky.horizon; sh.uniforms.uSkyZ = waterSky.zenith;
+      sh.uniforms.uRain = rain; sh.uniforms.uTime = waterTime; sh.uniforms.uSkyH = waterSky.horizon; sh.uniforms.uSkyZ = waterSky.zenith;
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWaterP;')
         .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWaterP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
 uniform float uTime;
+uniform float uRain;
 uniform vec3 uSkyH, uSkyZ;
 varying vec3 vWaterP;
 vec2 dzWave(vec2 p, vec2 dir, float k, float sp, float a) { float ph = dot(p, dir) * k + uTime * sp; return dir * cos(ph) * a * k; }`)
@@ -329,6 +331,7 @@ vec2 dzWave(vec2 p, vec2 dir, float k, float sp, float a) { float ph = dot(p, di
   float calm = 1.0 / (1.0 + length(vViewPosition) * 0.014);
   vec2 g = dzWave(q, normalize(vec2(1.0, 0.35)), 0.55, 1.6, 0.05) + dzWave(q, normalize(vec2(-0.4, 1.0)), 0.9, 2.1, 0.03)
          + (dzWave(q, normalize(vec2(0.7, -0.7)), 1.7, 2.9, 0.015) + dzWave(q, normalize(vec2(-1.0, -0.2)), 3.1, 3.7, 0.008)) * calm;
+  g *= 1.0 + uRain * calm * 1.4;
   vec3 nW = normalize(vec3(-g.x * calm, 1.0, -g.y * calm));
   normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz); }`)
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
@@ -371,6 +374,7 @@ vec3 dzDetail(vec3 base, vec3 photo, vec3 pa) { return mix(base * min(photo / pa
   const GTEX = { grass: pbr('grass'), forest: pbr('forest'), leaves: pbr('leaves'), sand: pbr('sand'), trail: pbr('trail') };
   const GROUND_N = mobile ? null : { grass: pbr('grass_n', false), forest: pbr('forest_n', false), sand: pbr('sand_n', false), trail: pbr('trail_n', false) };
   terrainMat.onBeforeCompile = (sh) => {
+    sh.uniforms.uWet = wet;
     sh.uniforms.uGrass = { value: grassTex }; sh.uniforms.uShadeAt = shadeAt;
     for (const [k, t] of Object.entries(GTEX)) sh.uniforms[`uG_${k}`] = { value: t };
     if (GROUND_N) for (const [k, t] of Object.entries(GROUND_N)) sh.uniforms[`uN_${k}`] = { value: t };
@@ -379,6 +383,7 @@ vec3 dzDetail(vec3 base, vec3 photo, vec3 pa) { return mix(base * min(photo / pa
       .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldP = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvMat = aMat;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
 uniform sampler2D uGrass, uG_grass, uG_forest, uG_leaves, uG_sand, uG_trail;
+uniform float uWet;
 uniform vec2 uShadeAt;
 #ifdef DZ_GROUND_NORMALS
 uniform sampler2D uN_grass, uN_forest, uN_sand, uN_trail;
@@ -414,7 +419,7 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
   // this pixel's): what's left is its light and dark and its flecks of other colours. (The grass photo
   // on its own is dry and yellow: laid on as it was, every lawn in the county looked like straw.)
   vec3 pa = mix(vec3(0.291, 0.249, 0.119), vec3(0.235, 0.15, 0.049), leafy) * w.x + vec3(0.228, 0.174, 0.11) * w.y + vec3(0.299, 0.224, 0.152) * w.z + vec3(${GRASS_PHOTO.join(', ')}) * w.w;
-  diffuseColor.rgb = dzDetail(diffuseColor.rgb, photo, pa) * dzPatchShade(big);
+  diffuseColor.rgb = dzDetail(diffuseColor.rgb, photo, pa) * dzPatchShade(big) * (1.0 - uWet * (0.08 + 0.22 * w.z) * (0.5 + big));
   // Past where shadows are drawn, the woods floor is still under its trees: shaded as they'd shade it.
   diffuseColor.rgb *= 1.0 - 0.5 * w.x * smoothstep(uShadeAt.x, uShadeAt.y, length(vViewPosition));
 #ifdef DZ_GROUND_NORMALS
@@ -563,10 +568,11 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
   // space); the painted lines keep their colour with a little of the road's grain through them.
   const ROAD_TEX = { asphalt: pbr('asphalt'), trail: GTEX.trail }, ROAD_NOR = mobile ? null : pbr('asphalt_n', false);
   roadMat.onBeforeCompile = (sh) => {
+    sh.uniforms.uWet = wet;
     sh.uniforms.uAsph = { value: ROAD_TEX.asphalt }; sh.uniforms.uTrail = { value: ROAD_TEX.trail };
     if (ROAD_NOR) { sh.uniforms.uAsphN = { value: ROAD_NOR }; sh.defines = { ...(sh.defines || {}), DZ_ROAD_NORMALS: '' }; }
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vRoadP;').replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvRoadP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D uAsph, uTrail;\n#ifdef DZ_ROAD_NORMALS\nuniform sampler2D uAsphN;\n#endif\nvarying vec3 vRoadP;\nfloat dzPaint = 0.0;')
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D uAsph, uTrail;\n#ifdef DZ_ROAD_NORMALS\nuniform sampler2D uAsphN;\n#endif\nvarying vec3 vRoadP;\nuniform float uWet; float dzSheen = 0.0; float dzPaint = 0.0;')
       .replace('#include <color_fragment>', `#include <color_fragment>
   { vec2 q = vRoadP.xz / 3.5;
     vec3 vc = diffuseColor.rgb;   // which surface, by its colour: grey is asphalt, warm is dirt (or sleepers, turf), bright is paint
@@ -581,7 +587,11 @@ vec3 dzN = vec3(0.0, 0.0, 1.0);`)
     // surface's colour; dirt and turf take some of that colour too.
     vec3 surf = mix(a * (vl / 0.08) * 0.5, t * (vl / 0.23) * 0.62 * mix(vec3(1.0), vc / max(vl, 1e-3), 0.5), dirt);
     float grain = dot(a, vec3(0.3, 0.59, 0.11)) / 0.08;
-    diffuseColor.rgb = mix(surf, vc * vc * mix(1.0, grain, 0.25), dzPaint); }`)
+    // Reuse the asphalt grain. Keep painted markings legible in rain.
+    dzSheen = uWet * (1.0 - dirt * 0.8) * (1.0 - dzPaint * 0.6) * clamp(1.2 - grain * 0.28, 0.4, 1.0);
+    diffuseColor.rgb = mix(surf * (1.0 - 0.28 * uWet), vc * vc * mix(1.0, grain, 0.25), dzPaint); }`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+  roughnessFactor = mix(roughnessFactor, 0.22, dzSheen);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 #ifdef DZ_ROAD_NORMALS
   { vec3 n = texture2D(uAsphN, vRoadP.xz / 3.5).rgb * 2.0 - 1.0;
@@ -1416,6 +1426,11 @@ vBlade = position.y;
     far,
     /** The sky dome (its sun and clouds follow the day and the weather). */
     sky,
+    setRain(intensity, dt) {
+      rain.value = intensity;
+      // Water responds immediately, roads darken over seconds and dry slowly.
+      wet.value += (intensity - wet.value) * (1 - Math.exp(-dt / (intensity > wet.value ? 4 : 45)));
+    },
     /** Where the ground is paved (a test (x, z) => bool): grass is kept off it. */
     setPaved(fn) { pavedAt = fn; grassAt = null; grassJob = null; },
     /** A tree cut down to a stump, or grown back. */
@@ -1479,9 +1494,10 @@ vBlade = position.y;
         if (chunks.has(k) || pending.has(k) || ready.has(k)) continue;
         // Built here and now: the first few when the world is empty (you've just arrived), and the
         // ground under your feet if it's somehow missing; the rest come from the worker.
-        const sync = !worker || (empty && built < 4) || k === hereK;
+        // On phones build only the spawn chunk synchronously, then stream neighbours.
+        const sync = !worker || (!mobile && empty && built < 4) || k === hereK;
         if (sync) {
-          if (built >= (empty || k === hereK ? 9 : 1)) continue;
+          if (built >= ((!mobile && empty) || k === hereK ? 9 : 1)) continue;
           const g = buildChunk(cx, cz);
           chunks.set(k, g); prime(g); built++;
           continue;

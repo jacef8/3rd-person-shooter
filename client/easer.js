@@ -29,7 +29,7 @@ export function windowIsSmooth({ mid, p90 }) {
 
 export function resetEase(perf, now) {
   Object.assign(perf, {
-    cap: 2, ratioCap: 0, grassCut: false, noShadows: false, eased: false,
+    cap: 2, scaleStep: 0, grassCut: false, noShadows: false, eased: false,
     since: now, frames: [], at: now, slowWindows: 0, goodWindows: 0,
   });
 }
@@ -38,7 +38,9 @@ export function resetEase(perf, now) {
  * After a 3 s window of frames: 'ease' if the last few windows were consistently slow, 'recover' if
  * graphics were eased and the last few windows were consistently smooth, otherwise null.
  */
-export function considerWindow(perf, stats) {
+export function considerWindow(perf, stats, target = 60) {
+  // Express frame times relative to the 60 Hz thresholds, preserving the hitch filter.
+  if (target === 30) stats = { mid: stats.mid / 2, p90: stats.p90 / 2 };
   if (windowIsSlow(stats)) {
     perf.slowWindows = (perf.slowWindows || 0) + 1;
     perf.goodWindows = 0;
@@ -62,4 +64,17 @@ export function inWarmup(perf, now, busy) {
   if (busy > 0 && now - perf.since < EASE_WARMUP_MAX_MS) return true;
   perf.warmed = true;
   return false;
+}
+
+// Scale the budgeted image, even on a 1x display. The DOM HUD stays native.
+export function worldRatio(dpr, preset, budget, area, step) {
+  const base = Math.max(0.6, Math.min(dpr, preset, Math.sqrt(budget / Math.max(1, area))));
+  return Math.max(0.6, base * [1, 0.88, 0.76, 0.65][step]);
+}
+
+// Break consecutive windows on backgrounding or menu transitions, keeping current quality.
+export function interruptSampling(perf, now) {
+  perf.frames.length = 0;
+  perf.slowWindows = perf.goodWindows = 0;
+  perf.at = perf.since = now;
 }

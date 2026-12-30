@@ -27,7 +27,7 @@ import { attachPerson, animatePerson, handsOnGun, gunInHand, handsOnBars, chestA
 import { ACT_POSE, updateAction, disposeActionProps } from '/actions.js';
 import { startLobbyFx } from '/lobbyfx.js';
 import { createWorldView, SKY_HORIZON } from '/worldview.js';
-import { windowStats, considerWindow, inWarmup, resetEase, EASE_WINDOW_MS } from '/easer.js';
+import { interruptSampling, worldRatio, windowStats, considerWindow, inWarmup, resetEase, EASE_WINDOW_MS } from '/easer.js';
 import { buildMapBase, drawMap, mapGroundColor, sampleLand, sampleLandAsync, fillBox, drawRails, drawIcon, prepareMapColors, setMapDetail, ICONS } from '/mapview.js';
 import { PIECES, BUILD, TOOLS, CRAFTS, pieceBox, structureBox, structureBoxes, planPiece, isKitPiece } from '/shared/building.js';
 import { CLAIM, HOME_LEVEL_XP, MAX_HOME_LEVEL, HOME_LEVEL_TEXT, homePerks, RAIDS, hourLabel, windowText } from '/shared/claims.js';
@@ -165,10 +165,12 @@ function renderBudget(mode) {
 function sizeRender() {
   const g = GFX[gfxMode];
   if (!g) return;
-  const want = Math.min(devicePixelRatio, g.pixel, perf.ratioCap || 9);
-  const fit = Math.sqrt(renderBudget(gfxMode) / Math.max(1, innerWidth * innerHeight));
-  if (post?.on) { renderer.setPixelRatio(Math.max(0.6, want)); post.setScale(fit / want); }
-  else { renderer.setPixelRatio(Math.max(0.6, Math.min(want, fit))); post?.setScale(1); }
+  const want = Math.max(0.6, Math.min(devicePixelRatio, g.pixel));
+  const ratio = worldRatio(want, g.pixel, renderBudget(gfxMode), innerWidth * innerHeight, perf.scaleStep);
+  // Limit the final upscaling pass to 2x, including on high-DPI phones.
+  const output = post?.on ? Math.min(want, ratio * 2) : ratio;
+  renderer.setPixelRatio(output);
+  post?.setScale(ratio / output);
 }
 const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 800);
 const farCamera = new THREE.PerspectiveCamera(70, 1, 20, 130000);
@@ -177,7 +179,7 @@ const farCamera = new THREE.PerspectiveCamera(70, 1, 20, 130000);
 // The corner shading (AO) is the heaviest part by far: Ultra on a computer only. And if frames still run
 // slow once you're playing, the finish steps down by itself (perfWatch below), for this visit only.
 const POST_STEPS = ['off', 'medium', 'high'];
-const perf = { cap: 2, ratioCap: 0, frames: [], at: 0, since: 0, warmed: false, slowWindows: 0, goodWindows: 0 };
+const perf = { cap: 2, scaleStep: 0, frames: [], at: 0, since: 0, warmed: false, slowWindows: 0, goodWindows: 0 };
 // Where a frame's time goes, by job (for the perf report): each job's total and its worst single run.
 const PT = { s: {}, add(name, t0) { const d = performance.now() - t0, e = this.s[name] ??= [0, 0]; e[0] += d; if (d > e[1]) e[1] = d; return d; } };
 const postQuality = (mode) => {
@@ -5366,8 +5368,21 @@ function renderPadSettings() {
   const rowA = document.createElement('div'); rowA.className = 'item';
   rowA.innerHTML = '<div class="meta"><div class="nm">Aim assist (phone and controller)</div><div class="st">Over an enemy your aim slows so you don\'t sweep past; while you move or fire it gently follows them; pressing AIM near one settles your sights on them. Never with a mouse.</div></div>';
   for (const [m, l] of [['off', 'Off'], ['light', 'Light'], ['strong', 'Strong']]) { const b = btn(l, () => { tset.aimAssist = m; saveTset(); renderPadSettings(); }, (tset.aimAssist || 'strong') === m ? '' : 'ghost'); b.dataset.pad = `assist-${m}`; rowA.append(b); }
+  const targetRow = document.createElement('div'); targetRow.className = 'item';
+  targetRow.innerHTML = '<div class="meta"><div class="nm">Adaptive graphics</div><div class="st">30 fps keeps more detail. 60 fps favors smoother motion. Off keeps your preset. This does not cap frame rate.</div></div>';
+  for (const target of [30, 60, 0]) {
+    const b = btn(target ? String(target) : 'Off', () => {
+      tset.graphicsTarget = target;
+      saveTset();
+      resetEase(perf, performance.now());
+      applyGfx();
+      renderPadSettings();
+    }, graphicsTarget() === target ? '' : 'ghost');
+    b.dataset.pad = 'target-' + target;
+    targetRow.append(b);
+  }
   const rowF = document.createElement('div'); rowF.className = 'item';
-  rowF.innerHTML = '<div class="meta"><div class="nm">Frame rate on screen</div><div class="st">Shows how smoothly it runs (60 fps is smooth; under 40 feels laggy).</div></div>';
+  rowF.innerHTML = '<div class="meta"><div class="nm">Frame rate on screen</div><div class="st">Shows current frames per second.</div></div>';
   { const b = btn(tset.showFps ? 'On' : 'Off', () => { tset.showFps = !tset.showFps; saveTset(); renderPadSettings(); }, tset.showFps ? '' : 'ghost'); b.dataset.pad = 'fps'; rowF.append(b); }
   const rowH = document.createElement('div'); rowH.className = 'item';
   rowH.innerHTML = '<div class="meta"><div class="nm">Button reminders on screen</div><div class="st">The crouch/sprint line and the gadget buttons along the bottom. Off: a gadget only shows while it\'s running or recharging.</div></div>';
@@ -5395,7 +5410,7 @@ function renderPadSettings() {
   const rowM = document.createElement('div'); rowM.className = 'item';
   rowM.innerHTML = '<div class="meta"><div class="nm">Microphone</div><div class="st">Push to talk (hold N, or TALK), or an open mic that\'s always on (handy on a controller).</div></div>';
   for (const [m2, l] of [[false, 'Push to talk'], [true, 'Open mic']]) { const b = btn(l, () => { tset.voiceOpen = m2; saveTset(); voiceSettings(); renderPadSettings(); }, !!tset.voiceOpen === m2 ? '' : 'ghost'); b.dataset.pad = `vmic-${m2 ? 'open' : 'ptt'}`; rowM.append(b); }
-  box.append(rowW, rowC, row5, rowF, rowH, rowV, rowN, rowM, row, row2, row3, row4, rowA, pushRow());
+  box.append(rowW, rowC, row5, targetRow, rowF, rowH, rowV, rowN, rowM, row, row2, row3, row4, rowA, pushRow());
   if (touchCapable) {
     const t1 = document.createElement('div'); t1.className = 'item';
     t1.innerHTML = '<div class="meta"><div class="nm">Phone controls: layout</div><div class="st">Move any button where your thumbs want it, make them bigger or smaller, more or less see-through.</div></div>';
@@ -6514,7 +6529,7 @@ function perfReport(now, ms) {
   const mid = (a) => { const v = [...(a || [])].sort((x, y) => x - y); return v[v.length >> 1] || 0; };
   send({
     t: 'perf', fps: Math.round(1000 / (q(0.5) || 16.7)), ms50: Math.round(q(0.5)), ms90: Math.round(q(0.9)), worst: Math.round(f[f.length - 1] || 0), slow: r.slow,
-    game: +mid(perf.cpu).toFixed(1), draw: +mid(perf.draw).toFixed(1), gfx: gfxMode, eased: [perf.cap < 2 && 'post', perf.ratioCap && 'sharp', perf.grassCut && 'grass', perf.noShadows && 'shadows'].filter(Boolean).join(','),
+    game: +mid(perf.cpu).toFixed(1), draw: +mid(perf.draw).toFixed(1), gfx: gfxMode, eased: [perf.cap < 2 && 'post', perf.scaleStep && 'sharp', perf.grassCut && 'grass', perf.noShadows && 'shadows'].filter(Boolean).join(','),
     px: `${renderer.domElement.width}x${renderer.domElement.height}`, css: `${innerWidth}x${innerHeight}@${devicePixelRatio}`, chip: GPU_NAME.replace(/^ANGLE \(|\)$/g, '').slice(0, 70),
     app: /DeadzoneApp/.test(navigator.userAgent) ? 'tv-app' : MOBILE ? 'phone' : 'browser', low: LOW_POWER, input: state.inputMode, map: !!state.mapOpen, calls: perf.calls || 0, tris: Math.round(perf.tris || 0),
     // The jobs that took longest at once (worst ms / total ms over the 15 s), and JS memory if known.
@@ -6525,6 +6540,11 @@ function perfReport(now, ms) {
   perf.tris = perf.calls = 0;
   Object.assign(r, { at: now, frames: [], slow: 0 });
 }
+function graphicsTarget() {
+  return [0, 30, 60].includes(tset.graphicsTarget) ? tset.graphicsTarget : LOW_POWER ? 30 : 60;
+}
+document.addEventListener('visibilitychange', () => interruptSampling(perf, performance.now()));
+
 function perfWatch(now, ms) {
   perfReport(now, ms);
   perf.recent = (perf.recent || []).concat(ms).slice(-60);
@@ -6536,12 +6556,14 @@ function perfWatch(now, ms) {
     const fpsN = Math.round(1000 / md), msN = md.toFixed(0), preset = GFX[gfxMode].label;
     const chip = GPU_NAME.replace(/^ANGLE \(|\)$/g, '').slice(0, 60) || 'unknown chip';
     // Full breakdown stays on hover; the pill itself stays short so it never covers the HUD.
-    fpsEl.title = `${fpsN} fps · ${msN} ms (game ${mid(perf.cpu).toFixed(1)} · draw ${mid(perf.draw).toFixed(1)}) · worst ${worst.toFixed(0)} ms · ${preset}${perf.eased ? ' (eased)' : ''} · ${chip}`;
+    const buffer = renderer.getDrawingBufferSize(new THREE.Vector2()).multiplyScalar(post?.scale || 1).round();
+    fpsEl.title = `${fpsN} fps · ${msN} ms (game ${mid(perf.cpu).toFixed(1)} · draw ${mid(perf.draw).toFixed(1)}) · ${buffer.x}×${buffer.y} · p95 ${worst.toFixed(0)} ms · ${preset}${perf.eased ? ' (eased)' : ''} · ${chip}`;
     const narrow = innerWidth < 900 || innerHeight <= 520 || MOBILE || document.body.classList.contains('touchui');
-    fpsEl.textContent = narrow ? `${fpsN} fps` : `${fpsN} fps · ${msN} ms · ${preset}`;
+    fpsEl.textContent = narrow ? `${fpsN} fps` : `${fpsN} fps · ${msN} ms · ${preset} · ${buffer.x}×${buffer.y}`;
   }
   // (Not judged while the big map is up: drawing it is a one-off, not the game running slow.)
-  if (state.mapOpen) perf.since = now;
+  const target = graphicsTarget();
+  if (!target || state.mapOpen || ms > 500) { interruptSampling(perf, now); return; }
   const busy = state.view?.busy?.() ?? 0;
   if (document.hidden || /[?&]noease\b/.test(location.search) || inWarmup(perf, now, busy)) { perf.frames.length = 0; perf.at = now; return; }   // (?noease: never ease, for testing a setting as it is)
   perf.frames.push(ms);
@@ -6549,14 +6571,14 @@ function perfWatch(now, ms) {
   perf.at = now;
   const stats = windowStats(perf.frames);
   perf.frames.length = 0;
-  const verdict = considerWindow(perf, stats);
+  const verdict = considerWindow(perf, stats, target);
   if (verdict === 'recover') {
     let what = '';
     if (perf.noShadows) { perf.noShadows = false; what = 'shadows back'; }
     else if (perf.grassCut) { perf.grassCut = false; what = 'grass back'; }
-    else if (perf.ratioCap) { const next = perf.ratioCap + 0.5; perf.ratioCap = next >= Math.min(devicePixelRatio, GFX[gfxMode].pixel) - 0.01 ? 0 : next; what = 'screen sharpness back'; }
+    else if (perf.scaleStep) { perf.scaleStep--; what = 'screen sharpness back'; }
     else if (perf.cap < 2) { perf.cap = Math.min(2, perf.cap + 1); what = 'finish back'; }
-    perf.eased = !!(perf.cap < 2 || perf.ratioCap || perf.grassCut || perf.noShadows);
+    perf.eased = !!(perf.cap < 2 || perf.scaleStep || perf.grassCut || perf.noShadows);
     applyGfx(gfxMode);
     perf.since = now;
     if (what) toast(`Running smoothly: graphics restored (${what})`);
@@ -6566,7 +6588,7 @@ function perfWatch(now, ms) {
   const cur = POST_STEPS.indexOf(postQuality(gfxMode));
   let what = '';
   if (cur > 0) { perf.cap = cur - 1; what = cur === 2 ? 'corner shading off' : 'glow and smoothing off'; }
-  else if (renderer.getPixelRatio() > 1) { perf.ratioCap = Math.max(1, renderer.getPixelRatio() - 0.5); what = 'screen sharpness down'; }
+  else if (perf.scaleStep < 3 && renderer.getPixelRatio() > 0.601) { perf.scaleStep++; what = 'screen sharpness down'; }
   else if (!perf.grassCut && GFX[gfxMode].grass) { perf.grassCut = true; what = 'less grass'; }
   else if (!perf.noShadows && GFX[gfxMode].shadows) { perf.noShadows = true; what = 'shadows off'; }
   else { gpuCheck(true); return; }   // past that, easing only makes it look worse: say what's wrong instead
@@ -6905,6 +6927,7 @@ function frame(now) {
   if (state.env) {
     state.env.update(new THREE.Vector3(state.x, gy0, state.z), dt);
     { const es = state.env.state, fall = state.air ? (state.air.mode === 'chute' ? 0.15 : 0.45) : 0, fast = state.boat ? Math.min(0.12, Math.abs(state.boat.speed || 0) / 250) : 0;
+      state.view.setRain(es.rain || 0, dt);
       sfx.ambience({ night: es.night, rain: es.rain || 0, storm: es.storm || 0, wind: fall + fast }); }
     updateSkyLight(now);
     // The sky light now does much of what the flat fill light did: turn that down, sky light up

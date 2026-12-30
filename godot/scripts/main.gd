@@ -202,12 +202,6 @@ func _profile() -> Dictionary:
 	if not p.has("name"): p.name = "Agent%d" % (randi() % 9000 + 1000)
 	return p
 
-func _save_profile(name: String) -> void:
-	var p := _profile()
-	p.name = name
-	var f := FileAccess.open("user://profile.json", FileAccess.WRITE)
-	f.store_string(JSON.stringify(p))
-
 func _on_message(m: Dictionary) -> void:
 	match m.get("t", ""):
 		"welcome":
@@ -417,13 +411,23 @@ func _try_fire() -> void:
 	pitch = clampf(pitch + 0.012, -1.2, 1.2)   # a little kick
 
 # ------------------------------------------------------------------ input
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_PAUSED:
+		stick_id = -1
+		look_id = -1
+		stick_vec = Vector2.ZERO
+		firing = false
+		aiming = false
+		fired_this_press = false
+		if is_instance_valid(stick_draw): stick_draw.queue_redraw()
+
 func _unhandled_input(e: InputEvent) -> void:
 	if not in_game: return
 	if e is InputEventScreenTouch:
 		if e.pressed:
 			if e.position.x < get_viewport().get_visible_rect().size.x * 0.5 and stick_id < 0:
 				stick_id = e.index; stick_origin = e.position; stick_vec = Vector2.ZERO
-			elif look_id < 0 or true:
+			elif look_id < 0 and e.position.x >= get_viewport().get_visible_rect().size.x * 0.5:
 				look_id = e.index; look_last = e.position
 		else:
 			if e.index == stick_id: stick_id = -1; stick_vec = Vector2.ZERO
@@ -469,16 +473,61 @@ func _input(e: InputEvent) -> void:
 		for b in [btn_fire, btn_aim, btn_reload]:
 			b.visible = false   # (a controller in hand: no buttons on the screen)
 
-## The phone or TV box: 3D drawn at no more than 1080 lines (a Shield on a 4K TV would otherwise draw
-## four times the pixels), and the detailed buildings out to a shorter distance.
+# Adjust the 3D buffer only. UI, collision and draw distances stay unchanged.
+const SCALES := [1.0, 0.88, 0.76, 0.65]
+var scale_step := 0
+var smooth_windows := 0
+var slow_windows := 0
+var sample_time := 0.0
+var scale_samples := PackedFloat32Array()
+
 func _device_settings() -> void:
-	if not OS.has_feature("mobile"): return
-	var h := float(DisplayServer.window_get_size().y)
-	if h > 1100.0: get_viewport().scaling_3d_scale = clampf(1080.0 / h, 0.5, 1.0)
-	world.town.detail_r = 320.0
+	if OS.has_feature("mobile"): world.town.detail_r = 320.0
+	get_viewport().size_changed.connect(_scale_world)
+	_scale_world()
+
+func _scale_world() -> void:
+	var viewport := get_viewport()
+	var base := 1.0
+	if OS.has_feature("mobile"):
+		base = minf(1.0, 1080.0 / maxf(1.0, viewport.get_visible_rect().size.y))
+	viewport.scaling_3d_scale = maxf(0.5, base * SCALES[scale_step])
+
+func _adapt_resolution(dt: float) -> void:
+	if not in_game or not get_window().has_focus() or dt > 0.5:
+		scale_samples.clear()
+		sample_time = 0.0
+		slow_windows = 0
+		smooth_windows = 0
+		return
+	_sample_resolution(dt)
+
+func _sample_resolution(dt: float) -> void:
+	sample_time += dt
+	if sample_time < 8.0: return # Ignore the initial chunk stream.
+	scale_samples.append(dt * 1000.0)
+	if sample_time < 11.0: return
+	sample_time = 8.0
+	scale_samples.sort()
+	var median := scale_samples[scale_samples.size() >> 1]
+	var p90 := scale_samples[int(scale_samples.size() * 0.9)]
+	scale_samples.clear()
+	var target := 1000.0 / (30.0 if OS.has_feature("mobile") else 60.0)
+	slow_windows = slow_windows + 1 if median > target * 1.3 else 0
+	smooth_windows = smooth_windows + 1 if median < target * 1.11 and p90 < target * 1.65 else 0
+	if slow_windows >= 2 and scale_step < SCALES.size() - 1:
+		scale_step += 1
+	elif smooth_windows >= 4 and scale_step > 0:
+		scale_step -= 1
+	else:
+		return
+	slow_windows = 0
+	smooth_windows = 0
+	_scale_world()
 
 ## Frame times, the readout in the corner, and a report to the server every 15 s.
 func _perf(dt: float) -> void:
+	_adapt_resolution(dt)
 	frame_ms.append(dt * 1000.0)
 	var now := Time.get_ticks_msec() / 1000.0
 	if fps_label and Engine.get_process_frames() % 20 == 0:
@@ -607,9 +656,24 @@ func _set_hud(on: bool) -> void:
 
 func _on_play() -> void:
 	var nm := name_edit.text.strip_edges()
-	if nm.length() < 2: nm = _profile().name
-	_save_profile(nm)
+	if not start_panel.visible: return
 	start_panel.visible = false
+	var profile := _profile()
+	if not nm.is_empty(): profile.name = nm
+	_status("Signing in…")
+	var account: Dictionary = await net.sign_in(profile)
+	if account.has("error"):
+		start_panel.visible = true
+		_status(account.error)
+		return
+	var file := FileAccess.open("user://profile.json", FileAccess.WRITE)
+	if not file:
+		start_panel.visible = true
+		_status("Could not save the local profile")
+		return
+	file.store_string(JSON.stringify(account))
+	file.close()
+	name_edit.text = account.name
 	if not world.loaded:
 		_status("Loading the county…")
 		while not world.loaded: await get_tree().create_timer(0.2).timeout

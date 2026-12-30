@@ -11,6 +11,38 @@ var ws := WebSocketPeer.new()
 var url := ""
 var _was_open := false
 
+# Authenticate before opening a world. Keep the lobby separate from gameplay
+# so closing it never triggers a world reconnect.
+func sign_in(profile: Dictionary) -> Dictionary:
+	var lobby := WebSocketPeer.new()
+	if lobby.connect_to_url(_base_url() + "/hub") != OK:
+		return {"error": "Could not reach the lobby"}
+	var deadline := Time.get_ticks_msec() + 15000
+	var sent := false
+	var result := {"error": "Lobby unavailable. Please try again."}
+	while Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+		lobby.poll()
+		if lobby.get_ready_state() == WebSocketPeer.STATE_CLOSED: break
+		if lobby.get_ready_state() != WebSocketPeer.STATE_OPEN: continue
+		if not sent:
+			lobby.send_text(JSON.stringify({"t": "hello", "token": profile.token}))
+			sent = true
+		if not lobby.get_available_packet_count(): continue
+		var reply = JSON.parse_string(lobby.get_packet().get_string_from_utf8())
+		if not reply is Dictionary: continue
+		match reply.get("t"):
+			"needName":
+				lobby.send_text(JSON.stringify({"t": "register", "name": profile.name, "token": profile.token}))
+			"account":
+				result = {"name": reply.name, "token": reply.token}
+				break
+			"error":
+				result = {"error": reply.text}
+				break
+	lobby.close()
+	return result
+
 func connect_to_world(world_id: int = 1) -> void:
 	url = _base_url() + "/world/%d" % world_id
 	ws = WebSocketPeer.new()

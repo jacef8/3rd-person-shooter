@@ -112,10 +112,22 @@ export function createEnvironment(o) {
   const moon = new THREE.Mesh(new THREE.CircleGeometry(900, 32), new THREE.MeshBasicMaterial({ color: 0xe9eef8, fog: false, transparent: true, opacity: 0 }));
   moon.renderOrder = -8; far.add(moon);
   // Rain: streaks in a box that follows the camera.
-  const N = 1800, rainPos = new Float32Array(N * 6), seeds = new Float32Array(N * 3);
-  for (let i = 0; i < N; i++) { seeds[i * 3] = Math.random() * 60 - 30; seeds[i * 3 + 1] = Math.random() * 30; seeds[i * 3 + 2] = Math.random() * 60 - 30; }
+  const N = 1800, rainPos = new Float32Array(N * 6);
+  for (let i = 0; i < rainPos.length; i += 6) {
+    // Both ends share the same seed so they wrap together.
+    rainPos[i] = rainPos[i + 3] = Math.random() * 60 - 30;
+    rainPos[i + 1] = rainPos[i + 4] = Math.random() * 30;
+    rainPos[i + 2] = rainPos[i + 5] = Math.random() * 60 - 30;
+  }
+  const weather = { value: new THREE.Vector2() };
   const rainGeo = new THREE.BufferGeometry(); rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
   const rainMat = new THREE.LineBasicMaterial({ color: 0xaab8c8, transparent: true, opacity: 0, depthWrite: false });
+  rainMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRainMotion = weather;
+    shader.vertexShader = 'uniform vec2 uRainMotion;\n' + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      transformed.y = 15.0 - mod(position.y + uRainMotion.x, 30.0);
+      transformed += float(gl_VertexID & 1) * vec3(uRainMotion.y, 0.7, uRainMotion.y * 0.5);`);
+  };
   const rain = new THREE.LineSegments(rainGeo, rainMat);
   rain.frustumCulled = false; scene.add(rain);
   let fall = 0, flash = 0, nextBolt = performance.now() + 8000, thunderAt = 0, thunderPos = null;
@@ -185,14 +197,9 @@ export function createEnvironment(o) {
       rain.visible = rainK > 0.02;
       if (rain.visible) {
         fall = (fall + dt * (storm > 0 ? 26 : 19)) % 30;
-        const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z, slant = 0.08 + storm * 0.12, n = Math.floor(N * (0.5 + 0.5 * rainK) * (1 + storm * 0.5) / 1.5);
-        for (let i = 0; i < N; i++) {
-          if (i >= n) { rainPos.fill(0, i * 6, i * 6 + 6); continue; }
-          const x = cx + seeds[i * 3], z = cz + seeds[i * 3 + 2], y = cy + 15 - ((seeds[i * 3 + 1] + fall) % 30);
-          rainPos[i * 6] = x; rainPos[i * 6 + 1] = y; rainPos[i * 6 + 2] = z;
-          rainPos[i * 6 + 3] = x + slant; rainPos[i * 6 + 4] = y + 0.7; rainPos[i * 6 + 5] = z + slant * 0.5;
-        }
-        rainGeo.attributes.position.needsUpdate = true;
+        rain.position.copy(camera.position);
+        weather.value.set(fall, 0.08 + storm * 0.12);
+        rainGeo.setDrawRange(0, 2 * Math.floor(N * (0.5 + 0.5 * rainK) * (1 + storm * 0.5) / 1.5));
       }
       // Lightning: a flash across the sky, then thunder a few seconds later.
       flash = Math.max(0, flash - dt * 7);
