@@ -212,6 +212,7 @@ export function rimMarkers(events, reserved, limit) {
 // name for the key (the big map lists the ones on screen).
 export const ICONS = {
   crew: { color: '#7dff9a', glyph: '', label: 'Crewmate' },
+  friend: { color: '#49e4e2', glyph: 'F', label: 'Friend' },
   enemy: { color: '#ff4d4d', glyph: '', label: 'Enemy spotted' },
   home: { color: '#4fbf6a', glyph: '⌂', label: 'Your stash house' },
   hideout: { color: '#9fe39f', glyph: '▲', label: 'Your hideout' },
@@ -401,6 +402,10 @@ function drawNames(g, map, roads, v, extra = [], avoid = []) {
   }
   const roadsBy = (tier) => [...best.values()].filter((e) => e.tier === tier).sort((a, b) => b.len - a.len);
   const labels = map.labels || [];
+  // Keep names visible even when a teammate is standing on your arrow.
+  for (const m of extra) if (m.team) {
+    for (const dy of [0, -20, 62, 84, -42]) if (chip(m.text, m.x, m.y + dy, m.color)) break;
+  }
   // 1. The highlighted pick, and the road you're on.
   for (const m of extra) if (m.highlight && !chip(m.text, m.x, m.y, '#ffc53d')) chip(m.text, m.x, m.y - 16, '#ffc53d');
   const named = new Set();
@@ -419,7 +424,7 @@ function drawNames(g, map, roads, v, extra = [], avoid = []) {
   // 3. State routes.
   for (const e of roadsBy(0)) chip(e.name, e.x, e.y, '#ffffff', 'route');
   // 4. Landings, camps, landing zones and other marked places (their dots always show).
-  for (const m of extra) if (!m.highlight && v.k >= (m.min ?? 0.05)) chip(m.text, m.x, m.y, m.color || '#ffffff');
+  for (const m of extra) if (!m.team && !m.highlight && v.k >= (m.min ?? 0.05)) chip(m.text, m.x, m.y, m.color || '#ffffff');
   // 5. Rivers and lakes.
   if (v.k > 0.035) for (const l of labels) if (l.kind === 'water' && onScreen(l.x, l.z)) chip(l.text, v.sx(l.x), v.sz(l.z), '#a9d7f2', 'water');
   // 6. Main roads, public places, parks and landmarks, then every street and named building.
@@ -515,13 +520,33 @@ export function drawMap(canvas, map, base, view, markers, hereRoad = null) {
   const player = markers.find(m => m.kind === 'player'), waypoint = markers.find(m => m.icon === 'waypoint');
   if (player && waypoint) drawBearingLine(g, sx(player.x), sz(player.z), sx(waypoint.x), sz(waypoint.z));
   g.restore();
-  const names = [], used = new Set(), avoid = [];
+  const names = [], used = new Set(), avoid = [], closeTeam = [];
   g.textAlign = 'center';
   for (const m of markers) {
-    const x = sx(m.x), y = sz(m.z);
+    let x = sx(m.x), y = sz(m.z);
     const margin = m.kind === 'ring' ? m.radius * k + 2 : 20;
     if (x < -margin || y < -margin || x > W + margin || y > H + margin) continue;
     const s = m.size || 7;
+    const team = m.icon === 'crew' || m.icon === 'friend';
+    if (team && player) {
+      // Keep the precise position at the end of a short leader line when
+      // teammates spawn together or share a vehicle under the player arrow.
+      const px = sx(player.x), py = sz(player.z);
+      if (Math.hypot(x - px, y - py) < 26) {
+        const bearing = Math.atan2(y - py, x - px);
+        for (const step of [0, 1, -1, 2, -2, 3, -3, 4]) {
+          const a = bearing + step * Math.PI / 4;
+          const bx = px + 29 * Math.cos(a), by = py + 29 * Math.sin(a);
+          if (bx < 10 || by < 10 || bx > W - 10 || by > H - 10) continue;
+          if (closeTeam.some(p => Math.hypot(bx - p.x, by - p.y) < 21)) continue;
+          g.beginPath(); g.moveTo(x, y); g.lineTo(bx, by);
+          g.strokeStyle = ICONS[m.icon].color; g.lineWidth = 2; g.stroke();
+          x = bx; y = by;
+          closeTeam.push({ x, y });
+          break;
+        }
+      }
+    }
     g.fillStyle = m.color || '#fff';
     g.strokeStyle = '#000'; g.lineWidth = 2;
     if (m.icon) {
@@ -537,11 +562,11 @@ export function drawMap(canvas, map, base, view, markers, hereRoad = null) {
       g.beginPath(); g.arc(x, y, s, 0, Math.PI * 2); g.fill(); g.stroke();
     }
     if (m.highlight) { g.beginPath(); g.arc(x, y, s + 6, 0, Math.PI * 2); g.strokeStyle = '#ffc53d'; g.lineWidth = 3; g.stroke(); }
-    if (m.label) names.push({ text: m.label, x, y: y - s - 14, highlight: !!m.highlight, min: m.labelMin });
+    if (m.label) names.push({ team, color: team ? ICONS[m.icon].color : null, text: m.label, x, y: y - s - 14, highlight: !!m.highlight, min: m.labelMin });
     if (m.kind !== 'ring') {
       const radius = m.kind === 'player' ? 18 : s + 2;
       const bounds = [x - radius, y - radius, radius * 2, radius * 2];
-      bounds.ui = m.kind === 'player' || m.icon === 'waypoint' || m.highlight;
+      bounds.ui = team || m.kind === 'player' || m.icon === 'waypoint' || m.highlight;
       avoid.push(bounds);
     }
   }

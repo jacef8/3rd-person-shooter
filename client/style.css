@@ -1009,7 +1009,6 @@ body.inride #gadgets { display: none; }   /* (the ride's panel takes their place
 #voicebar button.muted { opacity: 0.5; text-decoration: line-through; }
 body.touchui .tbtn.talk { left: calc(24px + env(safe-area-inset-left)); right: auto; top: 200px; bottom: auto; width: 52px; height: 52px; }
 body.talking .tbtn.talk { background: #ffb27a; color: #111; }
-body.touchui #voicebar { bottom: auto; top: 262px; left: calc(8px + env(safe-area-inset-left)); }
 /* Picked up since you last stashed: lost if you die. */
 .irow.loose { border-left-color: #ffb347; }
 .irow.loose .tx small:first-of-type { color: #ffb347; font-weight: 700; }
@@ -1221,7 +1220,7 @@ body.touchui #vitals { width: 132px; bottom: calc(8px + env(safe-area-inset-bott
 body.touchui #vitals .bar { height: 12px; margin-top: 3px; border-radius: 6px; overflow: hidden; }
 body.touchui #vitals .bar span { font-size: 12px; line-height: 12px; padding-left: 5px; }
 body.touchui #xpfeed { bottom: 64px; left: calc(8px + env(safe-area-inset-left)); }
-body.touchui #voicebar { top: auto; bottom: calc(62px + env(safe-area-inset-bottom)); left: calc(8px + env(safe-area-inset-left)); flex-direction: row; align-items: center; }
+body.touchui #voicebar { flex-direction: row; align-items: center; }
 body.touchui #voicebar .micbadge { width: 44px; height: 44px; min-height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; font-size: 18px; line-height: 1; background: rgba(16, 19, 26, 0.72); border-color: #ffb27a; }
 body.touchui #voicebar button:not(.micbadge) { min-height: 32px; padding: 3px 8px; font-size: 12px; }
 body.touchui #weapon { pointer-events: auto; bottom: calc(6px + env(safe-area-inset-bottom)); padding: 2px 8px; gap: 6px; border-radius: 999px; background: rgba(16, 19, 26, 0.72); }
@@ -1282,4 +1281,65 @@ body.touchui #mapscreen:is([data-mode="first"], [data-mode="redeploy"]) aside h2
 @media (orientation: portrait) and (max-width: 900px) {
   body.touchui:has(#mapscreen:not([hidden])) #tclose { right: calc(2vw + 18px); top: calc(1vh + 18px); }
   body.touchui #mapscreen aside h2#mapTitle { min-height: 0; margin-right: 0; }
+}
+
+/* Keep voice controls in the top row, outside both thumb zones. */
+body.touchui .ttop { top: calc(6px + env(safe-area-inset-top)); gap: 5px; }
+body.touchui .ttop #voicebar {
+  position: static; display: flex; gap: 5px; overflow-x: auto;
+  max-width: max(44px, calc(100vw - 375px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+}
+body.touchui .ttop #voicebar button { flex: none; white-space: nowrap; }
+body.touchui .ttop #voicebar .micbadge {
+  position: sticky; left: 0; color: #e3ebef; border-color: #ffffff40; background: #131a24;
+}
+body.touchui .micbadge svg { width: 23px; height: 23px; }
+body.touchui .micbadge[aria-pressed="false"]::after { content: ''; position: absolute; height: 2px; width: 26px; background: currentColor; transform: rotate(45deg); box-shadow: 0 2px #131a24; }
+body.touchui .ttop #voicebar .micbadge[aria-pressed="true"] { background: #126046; color: #fff; border-color: #85ffd2; }
+body.touchui .tbtn.zoom { right: calc(166px + env(safe-area-inset-right)); }
+@media (max-width: 700px) {
+  body.touchui #tut { top: calc(56px + env(safe-area-inset-top)); }
+}
+@media (max-width: 500px) {
+  body.touchui .ttop .tbtn.tiny { padding: 0 7px; min-width: 44px; }
+  body.touchui .ttop .tbtn.tiny[data-act=touchMore] { min-width: 54px; }
+}
+#squadpanel {
+  width: min(780px, 96vw); height: min(710px, 94dvh); max-height: 94vh;
+  padding: 14px 16px; display: flex; flex-direction: column; overflow: hidden;
+}
+#squadpanel[hidden], #squadpanel [hidden] { display: none; }
+#squadpanel header, .crewSummary { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#squadpanel header #sqTitle { margin: 0; color: var(--ink); font: 800 22px/1.1 var(--font-display); text-transform: none; letter-spacing: 0; }
+#sqTitle::after { display: none; }
+#squadpanel button { min-height: 44px; padding: 8px 13px; font-size: 14px; }
+#sqTabs { display: flex; gap: 4px; margin: 9px 0; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+#sqTabs button { flex: 1; background: transparent; color: var(--ink-2); border: 1px solid transparent; font-weight: 700; padding: 5px 3px; }
+#sqTabs button[aria-pressed="true"] { color: #ffb677; border-color: #fa8e3990; background: #ff911218; }
+#sqContent { overflow: auto; min-height: 0; overscroll-behavior: contain; padding: 0 2px 14px; }
+#sqContent .item, #lbFriends .item { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+#sqContent .item { padding: 9px 10px; border: 1px solid var(--line); }
+#sqContent .item .meta { flex: 1 1 158px; min-width: 0; overflow-wrap: anywhere; }
+#sqContent .item .nm { font-size: 16px; }
+#sqContent .item .st, #sqContent .item small { font-size: 13px; line-height: 1.35; }
+#sqContent .item input { min-height: 44px; font-size: 16px; }
+#sqContent .locate { background: #0c373c; border: 1px solid #3d888a; color: #92fff3; }
+#sqContent button[aria-pressed=true] { color: #98f8c2; border-color: #417c5b; }
+#sqContent .danger-btn { color: white; background: #8d2929; }
+#sqInvite .item { border-color: var(--accent); }
+.rankTools { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; justify-content: flex-end; }
+.crewSummary { margin: 0 0 9px; font: 700 14px var(--font-text); color: var(--ink-2); }
+#sqContent table { width: 100%; font-size: 14px; border-collapse: collapse; }
+#sqContent td, #sqContent th { padding: 8px; border-bottom: 1px solid var(--line); text-align: left; }
+@media (max-height: 500px), (max-width: 520px) {
+  #squadpanel { width: min(96vw, calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 12px)); padding: 6px 10px; }
+  #squadpanel header #sqTitle { font-size: 18px; }
+  #sqTabs { margin: 3px 0 6px; padding-bottom: 4px; gap: 1px; }
+  #sqTabs button { font-size: 12px; }
+  #sqContent .item { padding: 7px; }
+}
+@media (max-width: 520px) {
+  #sqContent .item .meta { flex-basis: 100%; }
+  #sqContent .item button { flex-grow: 1; }
+  #sqContent .item input { flex-basis: 52%; }
 }

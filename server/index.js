@@ -222,6 +222,7 @@ function askHubWho(token) {
 }
 if (process.send) process.on('message', (m) => {
   if (m?.t === 'who' && m.id && pendingWho.has(m.id)) { const fn = pendingWho.get(m.id); pendingWho.delete(m.id); fn(m); return; }
+  if (m?.t === 'mapPairs') return sendFriendPositions(m.pairs);
   if (m?.t === 'claims') {
     const out = [];
     for (const st of structs.values()) if (PIECES[st.type].claim && st.building != null && map.buildings[st.building]?.si != null) out.push([map.buildings[st.building].si, st.ownerName || '']);
@@ -3214,6 +3215,25 @@ function crewView(s) {
       return { pid: pubId(tok), id: m?.id ?? null, online: !!m, name: charName(tok), level: levelFromXp(c.xp || 0), rank: rankOf(s, tok), x: m ? Math.round(m.x) : null, z: m ? Math.round(m.z) : null };
     }),
   };
+}
+// A private, low-frequency map update. No positions in the public status,
+// lobby, search results or recent players. An empty update clears old pins.
+function onFriendMap(p) {
+  return p && p.ws?.readyState === 1 && !p.dead && !p.deploying && !p.camoOn;
+}
+function sendFriendPositions(pairs) {
+  const byViewer = new Map();
+  for (const [id, target] of pairs) {
+    const p = players.get(id), f = players.get(target);
+    if (!onFriendMap(p) || !onFriendMap(f) || sameSquad(p, f)) continue;
+    if (!byViewer.has(id)) byViewer.set(id, []);
+    byViewer.get(id).push({ id: f.id, name: f.name, x: Math.round(f.x), z: Math.round(f.z) });
+  }
+  for (const p of players.values()) {
+    const friends = byViewer.get(p.id) || [];
+    if (friends.length || p.hadFriendPins) send(p.ws, { t: 'friendMap', friends });
+    p.hadFriendPins = friends.length > 0;
+  }
 }
 function pushSquadState(s) {
   const view = crewView(s);
@@ -7073,6 +7093,11 @@ function worldTick() {
       tickHunger(p, now);
       tickBreath(p);
       for (const c of [...p.contracts]) if (c.expires < now) { abandonContract(p, c.id); toast(p, `Contract expired: ${CONTRACT_TYPES[c.type].name}`); }
+    }
+    if (HUB_AUTH && process.connected && tick % (TICK_HZ * 2) === 0 && players.size) {
+      const roster = [...players.values()].filter(onFriendMap).map(p => [p.token, p.id]);
+      if (roster.length >= 2) process.send({ t: 'mapRoster', players: roster });
+      else sendFriendPositions([]);
     }
     if (tick % (TICK_HZ * 5) === 0) for (const s of squads.values()) pushSquadState(s);   // squadmate positions for the map
     for (const [id, hv] of harvested) if (hv.box && hv.regrowAt <= now) { hv.box.gone = 0; hv.box = null; hv.uses = 0; map.felled.delete(id); broadcast({ t: 'felled', id, on: 0 }); }   // grown back

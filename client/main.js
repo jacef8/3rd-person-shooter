@@ -28,6 +28,7 @@ import { ACT_POSE, updateAction, disposeActionProps } from '/actions.js';
 import { startLobbyFx } from '/lobbyfx.js';
 import { createWorldView, SKY_HORIZON } from '/worldview.js';
 import { interruptSampling, worldRatio, windowStats, considerWindow, inWarmup, resetEase, EASE_WINDOW_MS } from '/easer.js';
+import { teamPins } from '/teammap.js';
 import { bearing, zoomAt, drawHeading, drawBearingLine, rimMarkers, buildMapBase, drawMap, mapGroundColor, sampleLand, sampleLandAsync, fillBox, drawRails, drawIcon, prepareMapColors, setMapDetail, ICONS } from '/mapview.js';
 import { PIECES, BUILD, TOOLS, CRAFTS, pieceBox, structureBox, structureBoxes, planPiece, isKitPiece } from '/shared/building.js';
 import { CLAIM, HOME_LEVEL_XP, MAX_HOME_LEVEL, HOME_LEVEL_TEXT, homePerks, RAIDS, hourLabel, windowText } from '/shared/claims.js';
@@ -2071,21 +2072,25 @@ function drawMinimap() {
   if (hp0) edge(hp0.x, hp0.z, 'home');
   for (const h of state.me?.hideouts || []) edge(h.x, h.z, 'hideout', IS * 0.85);
   { const tt = state.me?.tut; if (tt && !tt.done && tt.target) edge(tt.target.x, tt.target.z, 'objective'); }
-  // Crewmates: a green dot when they're in view; further off, a green arrow on the rim pointing at
-  // them, with their name and how far. Live position when they're near, else the crew update (5 s).
+  // Green for crewmates, cyan for friends. In close quarters put the
+  // badge just outside your chevron so spawning together doesn't hide it.
   const crewChips = [];
-  for (const m of state.squad.members || []) {
-    if (!m.online || m.id === state.id || m.x == null) continue;
-    const live = state.players.get(m.id)?.data, x = live ? live.x : m.x, z = live ? live.z : m.z;
-    const dx = x - state.x, dz = z - state.z, d = Math.hypot(dx, dz);
-    if (d * k < R - 8) { icon(x, z, 'crew'); continue; }
-    const ux = dx / d, uz = dz / d, ex = R + ux * (R - 9), ez = R + uz * (R - 9);
-    g.save(); g.translate(ex, ez); g.rotate(Math.atan2(uz, ux));
-    g.fillStyle = '#7dff9a'; g.strokeStyle = '#0f1218'; g.lineWidth = 1.5;
+  for (const m of teamPins(state, now)) {
+    const dx = m.x - state.x, dz = m.z - state.z, d = m.distance, ink = ICONS[m.icon].color;
+    const ux = d ? dx / d : 1, uz = d ? dz / d : 0;
+    if (d * k < R - IS - 5) {
+      const r = Math.max(15 * fs, d * k);
+      drawIcon(g, R + ux * r, R + uz * r, m.icon, IS);
+      reserved.push({ x: R + ux * r, y: R + uz * r, r: IS });
+      continue;
+    }
+    const ex = R + ux * (R - 8 * fs), ez = R + uz * (R - 8 * fs);
+    g.save(); g.translate(ex, ez); g.rotate(Math.atan2(uz, ux)); g.scale(fs, fs);
+    g.fillStyle = ink; g.strokeStyle = '#0f1218'; g.lineWidth = 1.5;
     g.beginPath(); g.moveTo(7, 0); g.lineTo(-7, -7); g.lineTo(-3, 0); g.lineTo(-7, 7); g.closePath(); g.fill(); g.stroke();
     g.restore();
-    reserved.push({ x: ex, y: ez, r: 9 });
-    if (css >= 150) crewChips.push({ text: `${m.name.slice(0, 8)} ${distText(d)}`, x: R + ux * (R - 40), y: R + uz * (R - 34) });
+    reserved.push({ x: ex, y: ez, r: 9 * fs });
+    if (css >= 150) crewChips.push({ ink, text: `${m.name.slice(0, 8)} ${distText(d)}`, x: R + ux * (R - 40), y: R + uz * (R - 34) });
   }
   g.font = `700 ${Math.round(11 * fs)}px 'Atkinson Hyperlegible', Segoe UI, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
   const chipBoxes = [];
@@ -2099,7 +2104,7 @@ function drawMinimap() {
     if (w > half * 2 || (y0 < R + 16 && y0 + h > R - 16 && x0 < R + 16 && x0 + w > R - 16)) continue;
     chipBoxes.push([x0, y0, w, h]);
     g.fillStyle = '#0f1218'; g.beginPath(); g.roundRect(x0, y0, w, h, 5); g.fill();
-    g.strokeStyle = '#7dff9a'; g.lineWidth = 1; g.stroke();
+    g.strokeStyle = cc.ink; g.lineWidth = 1; g.stroke();
     g.fillStyle = '#ffffff'; g.fillText(cc.text, x0 + w / 2, y0 + h / 2 + 0.5);
   }
   // North stays marked by a red tick when a pin needs the letter’s space.
@@ -2249,6 +2254,7 @@ function connect(name, world = 1, ticket = null) {
   state.ws = ws;
   ws.binaryType = 'arraybuffer';   // (binary frames are relayed voice)
   state.worldId = world;
+  state.friendPinsUntil = 0; state.friendPins = [];
   ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name, token: localStorage.getItem('dz_token'), ticket }));
   ws.onclose = (e) => {
     if (state.ws !== ws) return;
@@ -2526,21 +2532,31 @@ function handle(m) {
       break;
     case 'hurt': hurtFrom(m.x, m.z, m.dmg); break;
     case 'feed': feedLine(m.text); break;
+    case 'friendMap':
+      state.friendPins = m.friends;
+      state.friendPinsUntil = performance.now() + 6500;
+      refreshTeamMap();
+      break;
     case 'squad':
       if (m.id) state.invite = null;
       state.squad = { id: m.id, name: m.name || null, score: m.score || 0, myRank: m.myRank || null, members: m.members || [], leaderId: m.leaderId ?? null };
-      if (state.panelOpen) renderSquadPanel();
+      refreshTeamMap();
       updateGadgetBar();
       break;
     case 'invite':
       state.invite = { fromId: m.fromId, fromName: m.fromName, crewName: m.crewName };
+      clearTimeout(state.inviteTimer);
+      state.inviteTimer = setTimeout(() => {
+        state.invite = null;
+        if (state.panelOpen) renderSquadPanel();
+      }, 60000);
       toast(`${m.fromName} invited you to ${m.crewName ? `the crew ${m.crewName}` : 'start a crew'} — open the crew panel (${glyph('P')}) to answer`);
       if (state.panelOpen) renderSquadPanel();
       break;
     case 'leaderboard':
       state.leaderboard = m.rows;
       state.crewBoard = m.crews || [];
-      if (state.panelOpen) renderSquadPanel();
+      if (state.panelOpen) renderBoards();
       break;
     case 'expose':
       for (const id of m.ids) {
@@ -3627,6 +3643,12 @@ function renderTracker() {
     state.contracts.map((c) => `<div>★ ${CONTRACT_TYPES[c.type].name} <span>${distText(Math.hypot(c.x - state.x, c.z - state.z))}</span></div>`).join('') +
     (state.worldEvents || []).map((e) => `<div class="eventc">📣 ${e.name} <span>${e.type === 'swing' ? '' : `${distText(Math.hypot(e.x - state.x, e.z - state.z))} · `}${Math.max(0, Math.ceil((e.endsAt - Date.now()) / 60000))} min left</span></div>`).join('');
 }
+setInterval(() => {
+  if (state.friendPins?.length && performance.now() >= state.friendPinsUntil) {
+    state.friendPins = [];
+    refreshTeamMap();
+  }
+}, 1000);
 setInterval(() => { if (state.map) renderTracker(); if (!$('annexpanel').hidden) renderAnnexStatus(); }, 1000);
 
 // ------------------------------------------------------------------ map screen (M), deploy + fast travel
@@ -3643,6 +3665,18 @@ function setWaypoint(x, z) {
 function mapPing(x, z) {
   send({ t: 'squad', action: 'ping', x, z });
   toast(state.squad?.id ? 'Pinged for your crew' : 'Pinged (in a crew, they would see it too)');
+}
+function refreshTeamMap() {
+  if (state.mapOpen && state.mapMode === 'view') drawMapCanvas();
+  if (state.panelOpen && !typingIn($('squadpanel'))) renderSquadPanel();
+}
+function locateAgent(id) {
+  const pin = teamPins(state, performance.now()).find(p => p.id === id);
+  if (!pin) return toast('Position unavailable');
+  closeSquadPanel(false);
+  openMapScreen('view');
+  mapView.cx = pin.x; mapView.cz = pin.z; mapView.zoom = 32;
+  drawMapCanvas();
 }
 function openMapScreen(mode, opts = null) {
   state.mapOpen = true;
@@ -3887,7 +3921,7 @@ function drawMapCanvas() {
   }
   if (state.enemyStash && state.enemyStash.untilPerf > pnow) markers.push({ x: state.enemyStash.x, z: state.enemyStash.z, icon: 'enemystash', size: 9, label: `${state.enemyStash.owner}'s stash` });
   for (const e of state.extracts) markers.push({ x: e.x, z: e.z, icon: 'extract', size: 8, label: `Extraction (${e.by})` });
-  for (const m of state.squad.members) if (m.online && m.id !== state.id) markers.push({ x: m.x, z: m.z, icon: 'crew', size: 5, label: m.name });
+
   for (const p of state.pings) if (p.objective) markers.push({ x: p.x, z: p.z, icon: 'objective', size: 6, label: 'Objective' });
   const hpos = homePos();
   if (hpos) markers.push({ x: hpos.x, z: hpos.z, icon: 'home', size: 7, label: `Home (Lv${state.me.claim.level})` });
@@ -3898,6 +3932,7 @@ function drawMapCanvas() {
   if (state.mapMode === 'view' && tutorial?.target && !tutorial.done)
     markers.push({ x: tutorial.target.x, z: tutorial.target.z, icon: 'objective', size: 7, label: tutorial.target.label || 'Tutorial', labelMin: 0.08 });
   if (state.waypoint && !deploying) markers.push({ x: state.waypoint.x, z: state.waypoint.z, icon: 'waypoint', size: 9, label: `Waypoint · ${distText(Math.hypot(state.waypoint.x - state.x, state.waypoint.z - state.z))}` });
+  for (const pin of teamPins(state, pnow)) markers.push({ ...pin, size: 8, label: pin.name, labelMin: 0 });
   if (state.me && !state.me.dead) markers.push({ x: state.x, z: state.z, kind: 'player', yaw: state.yaw, color: '#5aa8ff', size: 7 });
   // The road you're on is always named on the map, whatever the zoom.
   const here = state.me && !state.me.dead ? state.map.roadsNear(state.x, state.z, 25).filter((r) => r.name).sort((a, b) => distToSeg(state.x, state.z, a) - distToSeg(state.x, state.z, b))[0] : null;
@@ -4277,10 +4312,9 @@ function lockPointer() {
   try { canvas.requestPointerLock?.()?.catch?.(() => {}); } catch { /* not supported */ }
 }
 
-/** Settings (graphics, controls, sound): the end of the crew panel, scrolled to. O on a keyboard, MORE on a phone. */
 function openSettings() {
-  if (!state.panelOpen) openSquadPanel();
-  requestAnimationFrame(() => $('padSettings')?.previousElementSibling?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+  if (!state.panelOpen) openSquadPanel('settings');
+  else showSquadPage('settings');
 }
 /** One place for every gameplay action, shared by keyboard and controller. */
 /** Jump (your client shows it at once; the server runs the same arc for everyone else and for hits). */
@@ -4363,10 +4397,12 @@ function doAction(a) {
       tset.lookBtn = !tset.lookBtn; saveTset(); document.body.classList.toggle('lookbtn', !!tset.lookBtn);
       toast(tset.lookBtn ? '👁 LOOK button on the screen: hold it and drag to look around without turning' : 'LOOK button hidden (MORE → LOOK BUTTON brings it back)');
       return;
-    case 'micToggle':   // phones: the mic on (open mic) or off, from the MORE menu
-      tset.voiceOpen = !tset.voiceOpen; saveTset(); voiceSettings();
-      if (!tset.voiceOpen) voice.talk(false);
-      toast(tset.voiceOpen ? '🎙 Mic on: your crew can hear you (MORE → MIC again to turn it off)' : '🎙 Mic off');
+    case 'micToggle':
+      if (!tset.voiceOpen && tset.voiceCrew === false && !tset.voiceNear) return toast('Enable crew or nearby voice in Settings first');
+      tset.voiceOpen = !tset.voiceOpen;
+      saveTset();
+      if (!tset.voiceOpen) toast('Mic off');
+      voiceSettings();
       return;
     case 'testRide': setTimeout(openRidePicker, 250); return;   // after the tap that asked for it has ended
     case 'map':
@@ -4603,13 +4639,21 @@ function openQuickChat() {
 function closeQuickChat() { qc.hidden = true; }
 
 // ---- voice chat (client/voice.js). Crew chat on unless turned off; nearby chat off unless turned on.
-// Hold N to talk (or the TALK button on a phone); "open mic" in Settings keeps the mic on instead.
+// Hold N to talk, or tap the phone toolbar microphone to toggle open mic.
 const voice = createVoice({
   send: (m) => send(m),
   sendBin: (buf) => state.ws?.readyState === 1 && state.ws.bufferedAmount < 64 * 1024 && state.ws.send(buf),
   myId: () => state.id || '',
   posOf: (id) => state.players.get(id)?.data || null,
-  onTalking: (on, err) => { if (err) toast(err); document.body.classList.toggle('talking', !!on); },
+  onTalking: (on, err) => {
+    if (err) {
+      tset.voiceOpen = false;
+      saveTset();
+      if (state.panelOpen) renderPadSettings();
+      toast(err);
+    }
+    document.body.classList.toggle('talking', !!on);
+  },
 });
 function voiceSettings() {
   send({ t: 'voice', crew: tset.voiceCrew !== false, near: !!tset.voiceNear });
@@ -4628,19 +4672,20 @@ addEventListener('pointerdown', (e) => {
   voice.mute(id, true);
   toast(`Muted ${state.players.get(id)?.data?.name || 'them'} (Settings → Voice chat to unmute everyone)`);
 }, true);
-/** Who's talking, low on the left: names (tap or click one to mute them). */
+/** Tap a speaker to mute. On a phone, keep the mic in the toolbar above movement. */
 function drawVoiceBar() {
   const el = $('voicebar');
+  const toolbar = document.body.classList.contains('touchui') && $('touch').querySelector('.ttop');
+  const parent = toolbar || $('hud');
+  if (el.parentElement !== parent) parent.append(el);
   const on = voice.update(state.me ? { x: state.x, z: state.z } : null, state.yaw);
   const chips = on.map((v) => { const pl = state.players.get(v.id)?.data; return pl ? `<button data-mute="${v.id}" class="${v.crew ? 'crew' : ''}">🎙 ${esc(pl.name)}${v.crew ? '' : ' · nearby'}</button>` : ''; });
-  if (voice.talking) {
-    const touchMic = document.body.classList.contains('touchui');
-    chips.unshift(touchMic
-      ? `<button type="button" class="me micbadge" data-mic="1" aria-label="${tset.voiceOpen ? 'Open mic on. Tap to turn the mic off' : 'Talking. Tap to toggle the mic'}">🎙</button>`
-      : `<span class="me">🎙 You${tset.voiceOpen ? ' (open mic)' : ''}</span>`);
-  }
+  if (toolbar) {
+    const active = voice.talking;
+    chips.unshift(`<button type="button" class="micbadge" data-mic="1" aria-label="Open microphone" aria-pressed="${active}">${ticon('talk')}</button>`);
+  } else if (voice.talking) chips.unshift(`<span class="me">🎙 You${tset.voiceOpen ? ' (open mic)' : ''}</span>`);
   const html = chips.join('');
-  if (el.innerHTML !== html) el.innerHTML = html;
+  if (el._chips !== html) { el._chips = html; el.innerHTML = html; }
 }
 const KEY_ACTIONS = {
   KeyE: 'interact', KeyF: 'tag', KeyG: 'sensor', KeyZ: 'switchGrenade', KeyV: 'camo', KeyT: 'rally', KeyB: 'ping', KeyR: 'reload',
@@ -5264,18 +5309,27 @@ function updateGadgetBar() {
 }
 setInterval(updateGadgetBar, 1000);
 
-function openSquadPanel() {
+function showSquadPage(page) {
+  if (page === 'boards') renderBoards();
+  for (const pane of $('sqContent').children) pane.hidden = pane.dataset.pane !== page;
+  for (const tab of $('sqTabs').children) tab.setAttribute('aria-pressed', String(tab.dataset.page === page));
+  $('sqContent').scrollTop = 0;
+  renderSquadPanel();
+}
+for (const tab of $('sqTabs').children) tab.onclick = () => showSquadPage(tab.dataset.page);
+$('sqClose').onclick = () => closeSquadPanel();
+function openSquadPanel(page = 'crew') {
   state.panelOpen = true;
   $('squadpanel').hidden = false;
   document.exitPointerLock?.();
   send({ t: 'leaderboard' });
-  renderSquadPanel();
+  showSquadPage(page);
   renderPadSettings();
 }
-function closeSquadPanel() {
+function closeSquadPanel(lock = true) {
   state.panelOpen = false;
   $('squadpanel').hidden = true;
-  lockPointer();
+  if (lock) lockPointer();
 }
 
 function btn(label, fn, cls = 'ghost') {
@@ -5312,46 +5366,84 @@ function redraw(root, draw) {
   again.focus({ preventScroll: true });
   try { again.setSelectionRange(typing.a, typing.b); } catch { /* not a text box */ }
 }
+function confirmAction(label, question, action) {
+  const button = btn(label, () => {
+    if (button.dataset.sure) { button.disabled = true; action(); return; }
+    button.dataset.sure = '1'; button.textContent = question; button.classList.add('danger-btn');
+    setTimeout(() => {
+      delete button.dataset.sure; button.disabled = false;
+      button.textContent = label; button.classList.remove('danger-btn');
+    }, 4000);
+  });
+  return button;
+}
 function renderSquadPanel() { redraw($('squadpanel'), drawSquadPanel); }
 function drawSquadPanel() {
   const sq = state.squad;
   const rank = sq.myRank, leader = rank === 'leader', canInvite = !sq.id || rank !== 'member';
-  $('sqTitle').textContent = sq.id ? `Crew: ${sq.name}` : 'Crew';
+  $('sqTitle').textContent = sq.id ? sq.name : 'Crew & friends';
+  const requests = lobby.state?.requests?.length || 0;
+  $('sqTabs').children[0].textContent = state.invite ? 'Crew (1)' : 'Crew';
+  $('sqTabs').children[1].textContent = requests ? `Friends (${requests})` : 'Friends';
+  const pins = teamPins(state, performance.now());
+  const visible = [...state.players.values()].map(r => r.data).filter(p => !p.sq);
+  // Keep button focus, confirmation state and touch targets through position updates.
+  const key = JSON.stringify([sq.id, sq.name, sq.score, rank, state.invite,
+    sq.members.map(m => [m.pid, m.id, m.online, m.rank, m.name, m.level]),
+    pins.map(p => p.id), visible.map(p => [p.id, p.level, p.name]),
+    lobby.state?.friends, lobby.state?.requests, lobby.state?.sent, lobby.state?.recent, lobby.state?.me.shareMap, lobby.results]);
+  if (state.squadKey === key) return;
+  state.squadKey = key;
   const inv = $('sqInvite'); inv.innerHTML = '';
   if (state.invite) {
     const row = document.createElement('div');
     row.className = 'item';
-    row.innerHTML = `<div class="meta"><div class="nm">${state.invite.fromName} invited you to ${state.invite.crewName ? `join <b>${state.invite.crewName}</b>` : 'start a crew with them'}</div><div class="st">Joining moves you out of any crew you're in now.</div></div>`;
+    row.innerHTML = `<div class="meta"><div class="nm">${state.invite.fromName} invited you to ${state.invite.crewName ? `join <b>${state.invite.crewName}</b>` : 'start a crew with them'}</div><div class="st">Invites expire after one minute.</div></div>`;
     row.append(btn('Accept', () => { send({ t: 'squad', action: 'accept' }); state.invite = null; renderSquadPanel(); }, ''),
       btn('Decline', () => { send({ t: 'squad', action: 'decline' }); state.invite = null; renderSquadPanel(); }));
     inv.append(row);
   }
   const mem = $('sqMembers'); mem.innerHTML = '';
   if (!sq.id) {
-    mem.innerHTML = '<div class="empty">No crew. Found one, or invite someone below. Crews are permanent teams: they share a stash house, revive each other, hack faster together, split contract rewards and climb the crew board.</div>';
+    mem.innerHTML = '<div class="empty">Create a crew or invite a player from Friends or Nearby.</div>';
     const row = document.createElement('div');
     row.className = 'item';
     const input = draftInput({ placeholder: 'Crew name', maxLength: 20, id: 'crewNameIn' });
-    row.append(input, btn('Found crew', () => send({ t: 'squad', action: 'create', name: input.value }), ''));
+    row.append(input, btn('Create crew', () => send({ t: 'squad', action: 'create', name: input.value }), ''));
     mem.append(row);
+    const links = document.createElement('div'); links.className = 'mapActions';
+    links.append(btn('Find friends', () => showSquadPage('friends')), btn('Invite nearby', () => showSquadPage('nearby')));
+    mem.append(links);
   } else {
     const head = document.createElement('div');
-    head.className = 'sub'; head.style.textAlign = 'left';
-    head.innerHTML = `${sq.members.length} members · crew score ${sq.score} · you are ${rank === 'leader' ? 'the leader' : `${rank === 'officer' ? 'an' : 'a'} ${rank}`}`;
+    head.className = 'crewSummary';
+    head.textContent = `${sq.members.filter(m => m.online).length} / ${sq.members.length} online  ·  ${sq.score} crew score`;
+    if (canInvite) head.append(btn('Invite friends', () => showSquadPage('friends'), ''));
     mem.append(head);
   }
   const RANK = { leader: '★ Leader', officer: '◆ Officer', member: 'Member' };
-  for (const m of sq.members) {
+  for (const m of [...sq.members].sort((a, b) => Number(b.online) - Number(a.online))) {
     const row = document.createElement('div');
     row.className = 'item';
     const me = m.id === state.id && m.online;
     row.innerHTML = `<div class="meta"><div class="nm"><span class="${m.online ? 'good' : 'muted'}">●</span> ${m.name} <small class="muted">lvl ${m.level} · ${RANK[m.rank]}${me ? ' · you' : m.online ? '' : ' · offline'}</small></div></div>`;
-    if (leader && !me) {
-      row.append(btn('Make leader', () => send({ t: 'squad', action: 'leader', pid: m.pid })));
-      row.append(m.rank === 'officer' ? btn('Demote', () => send({ t: 'squad', action: 'demote', pid: m.pid })) : btn('Make officer', () => send({ t: 'squad', action: 'officer', pid: m.pid })));
+    if (pins.some(p => p.id === m.id)) row.append(btn('Locate', () => locateAgent(m.id), 'locate'));
+    const act = action => send({ t: 'squad', action, pid: m.pid });
+    if (me) row.append(confirmAction('Leave crew', 'Leave crew?', () => act('leave')));
+    else if (leader || (rank === 'officer' && m.rank === 'member')) {
+      const tools = document.createElement('div');
+      tools.className = 'rankTools'; tools.hidden = true;
+      const manage = btn('Manage', () => {
+        tools.hidden = !tools.hidden;
+        manage.setAttribute('aria-expanded', String(!tools.hidden));
+      });
+      manage.setAttribute('aria-expanded', 'false');
+      row.append(manage, tools);
+      if (leader) tools.append(
+        btn(m.rank === 'officer' ? 'Demote' : 'Make officer', () => act(m.rank === 'officer' ? 'demote' : 'officer')),
+        confirmAction('Make leader', 'Transfer leadership?', () => act('leader')));
+      tools.append(confirmAction('Remove', 'Remove from crew?', () => act('kick')));
     }
-    if (!me && (leader || (rank === 'officer' && m.rank === 'member'))) row.append(btn('Remove', () => send({ t: 'squad', action: 'kick', pid: m.pid })));
-    if (me) row.append(btn('Leave crew', () => send({ t: 'squad', action: 'leave' })));
     mem.append(row);
   }
   if (leader) {
@@ -5362,7 +5454,7 @@ function drawSquadPanel() {
     mem.append(row);
   }
   const on = $('sqOnline'); on.innerHTML = '';
-  const others = [...state.players.values()].map((r) => r.data).filter((p) => !p.sq);
+  const others = visible;
   if (!others.length) on.innerHTML = '<div class="empty">Nobody else nearby is online.</div>';
   for (const p of others) {
     const row = document.createElement('div');
@@ -5374,7 +5466,6 @@ function drawSquadPanel() {
     on.append(row);
   }
   renderFriends($('sqFriends'), true);
-  renderBoards();
 }
 function renderBoards() {
   const lb = $('sqBoard');
@@ -5472,14 +5563,14 @@ function renderPadSettings() {
     b.dataset.pad = `dye-${x.id}`; b.disabled = !curO; rowC.append(b);
   }
   const rowV = document.createElement('div'); rowV.className = 'item';
-  rowV.innerHTML = '<div class="meta"><div class="nm">Voice chat: your crew</div><div class="st">Talk with your crewmates wherever they are. Hold N to talk (TALK on a phone).</div></div>';
+  rowV.innerHTML = '<div class="meta"><div class="nm">Voice chat: your crew</div><div class="st">Talk with your crewmates wherever they are. Hold N to talk. On a phone, tap the top microphone to turn it on or off.</div></div>';
   { const b = btn(tset.voiceCrew !== false ? 'On' : 'Off', () => { tset.voiceCrew = tset.voiceCrew === false; saveTset(); voiceSettings(); renderPadSettings(); }, tset.voiceCrew !== false ? '' : 'ghost'); b.dataset.pad = 'vcrew'; rowV.append(b); }
   const rowN = document.createElement('div'); rowN.className = 'item';
   rowN.innerHTML = '<div class="meta"><div class="nm">Voice chat: people nearby</div><div class="st">Hear and talk to anyone within about 250 ft who has this on too, from where they stand. Strangers: off until you turn it on. Tap a name in the talking list to mute them.</div></div>';
   { const b = btn(tset.voiceNear ? 'On' : 'Off', () => { tset.voiceNear = !tset.voiceNear; saveTset(); voiceSettings(); renderPadSettings(); }, tset.voiceNear ? '' : 'ghost'); b.dataset.pad = 'vnear'; rowN.append(b); }
   { const b = btn('Unmute everyone', () => { try { localStorage.removeItem('dz_muted'); } catch { /* private */ } location.reload(); }, 'ghost'); b.dataset.pad = 'vunmute'; rowN.append(b); }
   const rowM = document.createElement('div'); rowM.className = 'item';
-  rowM.innerHTML = '<div class="meta"><div class="nm">Microphone</div><div class="st">Push to talk (hold N, or TALK), or an open mic that\'s always on (handy on a controller).</div></div>';
+  rowM.innerHTML = '<div class="meta"><div class="nm">Microphone</div><div class="st">Hold N for push to talk. Open mic stays on until you turn it off.</div></div>';
   for (const [m2, l] of [[false, 'Push to talk'], [true, 'Open mic']]) { const b = btn(l, () => { tset.voiceOpen = m2; saveTset(); voiceSettings(); renderPadSettings(); }, !!tset.voiceOpen === m2 ? '' : 'ghost'); b.dataset.pad = `vmic-${m2 ? 'open' : 'ptt'}`; rowM.append(b); }
   box.append(rowW, rowC, row5, targetRow, rowF, rowH, rowV, rowN, rowM, row, row2, row3, row4, rowA, pushRow());
   if (touchCapable) {
@@ -5505,7 +5596,12 @@ function renderPadSettings() {
     const t7 = document.createElement('div'); t7.className = 'item';
     t7.innerHTML = '<div class="meta"><div class="nm">Pick up by walking over</div><div class="st">What you take just by walking over it. Everything else is in the list by your right thumb: tap to take.</div></div>';
     for (const [k, l] of [['ammo', 'Ammo'], ['heals', 'Medkits & food'], ['supplies', 'Supplies'], ['gear', 'Tools & gear']]) t7.append(btn(`${l}: ${tset.autoPick[k] ? 'on' : 'off'}`, () => { tset.autoPick[k] = !tset.autoPick[k]; saveTset(); renderPadSettings(); }, tset.autoPick[k] ? '' : 'ghost'));
-    box.append(t1, t2, t3, t4, t5, t6, t7);
+    const combined = document.createElement('div'); combined.className = 'item';
+    combined.innerHTML = '<div class="meta"><div class="nm">Aim with FIRE</div><div class="st">Hold FIRE to raise your sights and shoot. Drag to track. Release to lower the sights. Left FIRE keeps hip fire.</div></div>';
+    combined.append(btn(tset.fireAim !== false ? 'On' : 'Off', () => {
+      tset.fireAim = tset.fireAim === false; saveTset(); renderPadSettings();
+    }, tset.fireAim !== false ? '' : 'ghost'));
+    box.append(combined, t1, t2, t3, t4, t5, t6, t7);
   }
   if (keep) { const el = box.querySelector(`[data-pad="${keep}"]`); if (el && state.inputMode === 'pad') padFocus(el); }
 }
@@ -5566,7 +5662,7 @@ function airHud() {
   return `${a.mode === 'suit' ? '🐿 Squirrel suit' : 'Freefall'} · ${height} · hold <kbd>${sprint}</kbd> to fly the suit · <kbd>${glyph('E')}</kbd> pull chute (opens by itself at ${feet(SKY.autoChute, 10)})`;
 }
 // On a phone: the on-screen button (or where to find it) instead of a key it hasn't got.
-const TOUCH_NAMES = { E: 'USE', M: 'the minimap', Tab: 'BAG', P: 'MORE → CREW', V: 'MORE → CAMO', X: 'MORE → BUILD', Q: 'swap', G: 'MORE → GRENADE' };
+const TOUCH_NAMES = { E: 'USE', M: 'the minimap', Tab: 'BAG', P: 'CREW', V: 'MORE → CAMO', X: 'MORE → BUILD', Q: 'swap', G: 'MORE → GRENADE' };
 function glyph(k) { return state.inputMode === 'pad' ? (GLYPHS[k] || k) : state.touchUI ? (TOUCH_NAMES[k] || k) : k; }
 // Downed on a phone: Patch up, or Give up (tapped twice, so a panicked thumb doesn't end it).
 $('downtouch').addEventListener('pointerdown', (e) => {
@@ -7134,12 +7230,18 @@ const TOUCH_BTNS = [
 ];
 const TICON_OF = { fire: 'fire', lfire: 'fire', aim: 'aim', use: 'use', reload: 'reload', crouch: 'crouch', prone: 'prone', nade: 'nade', jump: 'jump', tag: 'tag', heal: 'heal', look: 'look', zoom: 'zoom', stun: 'stun', talk: 'talk' };
 // Top left: the bag, and MORE for everything used less often (the map: tap the minimap).
-const TOUCH_TOP = [['BAG', 'inventory'], ['MORE ▾', 'touchMore']];   // the map: tap the minimap
+const TOUCH_TOP = [['BAG', 'inventory'], ['CREW', 'squadPanel'], ['MORE ▾', 'touchMore']];   // the map: tap the minimap
 // Tag marks whoever is under your crosshair; the stun gun is pulled (FIRE shoots it; again to put it
 // away); MIC turns your microphone on for crew chat, or off.
 // (The grenade and the look-around button live here too, off the screen; the look button can be put
 // back on the screen from here.)
-const TOUCH_MORE = [['📁 ANNEX FILES', 'annex'], ['💣 GRENADE', 'nadeOut'], ['⇄ GRENADE TYPE', 'switchGrenade'], ['👁 LOOK BUTTON', 'lookBtn'], ['⚙ SETTINGS', 'settings'], ['💬 CHAT', 'chat'], ['TAG', 'tag'], ['STUN GUN', 'stungun'], ['🎙 MIC', 'micToggle'], ['CREW', 'squadPanel'], ['CAMO', 'camo'], ['PING', 'ping'], ['BUILD', 'build'], ['🚗 TEST RIDE', 'testRide']];
+const TOUCH_MORE = [['📁 ANNEX FILES', 'annex'], ['💣 GRENADE', 'nadeOut'], ['⇄ GRENADE TYPE', 'switchGrenade'], ['👁 LOOK BUTTON', 'lookBtn'], ['⚙ SETTINGS', 'settings'], ['💬 CHAT', 'chat'], ['TAG', 'tag'], ['STUN GUN', 'stungun'], ['🎙 MIC', 'micToggle'], ['CAMO', 'camo'], ['PING', 'ping'], ['BUILD', 'build'], ['🚗 TEST RIDE', 'testRide']];
+function releaseFire(button) {
+  if (button.look?.aimed) state.aiming = false;
+  button.look = null;
+  button.classList.remove('on');
+  if (![...$('touch').querySelectorAll('.tbtn.fire')].some(b => b.look)) state.mouseDown = false;
+}
 function buildTouchUI() {
   const ui = $('touch');
   ui.innerHTML = '<div id="tstick"><div id="tknob"></div></div><div id="tlock">🔒 RUN</div>' +
@@ -7158,12 +7260,11 @@ function buildTouchUI() {
         tset.pos[b.dataset.key] = [+(x / innerWidth).toFixed(4), +(y / innerHeight).toFixed(4)];
         applyTouchLayout();
       } else if (b.aimPress?.id === e.pointerId) {
-        // Slide up on AIM to zoom in, down to zoom out (sights with two zoom levels).
-        const dy = e.clientY - b.aimPress.y;
-        if (!b.aimPress.flipped && Math.abs(dy) > 34 && state.aiming && weaponStats(state.me?.inv[state.me.active])?.zoomAlt) {
-          state.zoomAlt = dy < 0; b.aimPress.flipped = true;
-        }
-        if (Math.abs(dy) > 34 || Math.abs(e.clientX - b.aimPress.x) > 34) b.aimPress.moved = true;
+        // AIM and FIRE both steer. Dual-power optics have a separate zoom button.
+        const ap = b.aimPress;
+        lookBy(e.clientX - ap.x, e.clientY - ap.y);
+        ap.x = e.clientX; ap.y = e.clientY;
+        if (Math.hypot(ap.x - ap.startX, ap.y - ap.startY) > 8) ap.moved = true;
       } else if (touch.freeLook?.id === e.pointerId) {
         lookBy(e.clientX - touch.freeLook.x, e.clientY - touch.freeLook.y);
         touch.freeLook.x = e.clientX; touch.freeLook.y = e.clientY;
@@ -7185,17 +7286,25 @@ function buildTouchUI() {
       }
       const a = b.dataset.act;
       if (a === 'fire') {
+        if (b.look || topPanel()) return;
+        const me = state.me;
+        const aimed = b.dataset.key === 'fire' && tset.fireAim !== false && !state.aiming &&
+          !build.on && !state.nadeAim && !state.air && !state.swim && !me?.downed && !me?.taserOut && !!me?.inv?.[me.active];
+        if (aimed) state.aiming = true;
         state.mouseDown = true; state.firedThisPress = false; b.classList.add('on'); b.setPointerCapture(e.pointerId);
-        b.look = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        b.look = { id: e.pointerId, x: e.clientX, y: e.clientY, aimed };
         // A quick tap can end before the next frame looks at the trigger, so fire right away.
         if (state.me && !state.me.dead && !state.me.downed && !build.on && !state.invOpen) tryFire(performance.now());
         return;
       }
       if (a === 'aim') {
         // Tap: toggle. Hold: aim while held. Tap or hold (the default): either, by how long you press.
+        if (b.aimPress) return;
+        const held = ui.querySelector('.big.fire').look;
+        if (held?.aimed) { held.aimed = false; state.aiming = false; }
         const mode = tset.aimMode || 'mixed';
         b.setPointerCapture(e.pointerId);
-        b.aimPress = { id: e.pointerId, t: performance.now(), was: state.aiming, y: e.clientY, x: e.clientX, flipped: false };
+        b.aimPress = { id: e.pointerId, t: performance.now(), was: state.aiming, y: e.clientY, x: e.clientX, startX: e.clientX, startY: e.clientY };
         state.aiming = mode === 'tap' ? !state.aiming : true;
         b.classList.toggle('on', state.aiming);
         return;
@@ -7225,12 +7334,13 @@ function buildTouchUI() {
     if (b.dataset.act === 'talk') for (const ev of ['pointerup', 'pointercancel']) b.addEventListener(ev, () => { state.pttHeld = false; if (!tset.voiceOpen) voice.talk(false); b.classList.remove('on'); });
     if (b.dataset.act === 'crouch') for (const ev of ['pointerup', 'pointercancel']) b.addEventListener(ev, () => { if (b.holdTimer) { clearTimeout(b.holdTimer); b.holdTimer = null; doAction('crouch'); } });
     if (b.dataset.act === 'heal' || b.dataset.act === 'sensor') for (const ev of ['pointerup', 'pointercancel']) b.addEventListener(ev, () => { if (b.holdTimer) { clearTimeout(b.holdTimer); b.holdTimer = null; doAction(b.dataset.act); } });
-    if (b.dataset.act === 'aim') for (const ev of ['pointerup', 'pointercancel']) b.addEventListener(ev, () => {
+    if (b.dataset.act === 'aim') for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, e => {
       const ap = b.aimPress;
-      if (!ap) return;
+      if (ap?.id !== e.pointerId) return;
       b.aimPress = null;
       const mode = tset.aimMode || 'mixed', held = performance.now() - ap.t > 260 || ap.moved;
-      if (mode === 'hold' || (mode === 'mixed' && held)) state.aiming = false;      // let go: back to the hip
+      if (ev !== 'pointerup') state.aiming = ap.was;
+      else if (mode === 'hold' || (mode === 'mixed' && held)) state.aiming = false;      // let go: back to the hip
       else if (mode === 'mixed') state.aiming = !ap.was;                            // a tap toggles
       b.classList.toggle('on', state.aiming);
     });
@@ -7239,16 +7349,25 @@ function buildTouchUI() {
       state.yaw = touch.freeLook.yaw; state.pitch = touch.freeLook.pitch;   // the view swings back
       touch.freeLook = null; b.classList.remove('on');
     });
-    if (b.dataset.act === 'fire') for (const ev of ['pointerup', 'pointercancel']) b.addEventListener(ev, () => { if (touch.editing) return; b.look = null; if (![...ui.querySelectorAll('.tbtn.fire')].some((o) => o !== b && o.look)) state.mouseDown = false; b.classList.remove('on'); });
+    if (b.dataset.act === 'fire') for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture'])
+      b.addEventListener(ev, e => { if (b.look?.id === e.pointerId) releaseFire(b); });
     for (const ev of ['pointerup', 'pointercancel']) b.addEventListener(ev, () => { if (b.drag) { b.drag = null; saveTset(); } });
   }
+  const releaseControls = () => {
+    for (const b of ui.querySelectorAll('.fire, .aim')) {
+      if (b.look) releaseFire(b);
+      if (b.aimPress) { b.aimPress = null; state.aiming = false; }
+    }
+  };
+  touch.releaseControls = releaseControls;
+  addEventListener('blur', releaseControls);
   const knob = $('tknob'), base = $('tstick');
   const lock = $('tlock');
   ui.addEventListener('pointerdown', (e) => {
     const pick = e.target.closest('#tpick button, #tloot button');
     if (pick) { e.preventDefault(); e.stopPropagation(); pick.onpick?.(); return; }
     if (!$('tpick').hidden) $('tpick').hidden = true;
-    if (e.target.closest('.tbtn') || touch.editing) return;
+    if (e.target.closest('.tbtn, #voicebar') || touch.editing) return;
     // A tap on the minimap opens the big map.
     { const r = $('minimap').getBoundingClientRect();
       if (Math.hypot(e.clientX - (r.left + r.right) / 2, e.clientY - (r.top + r.bottom) / 2) < r.width / 2 + 6) { e.preventDefault(); doAction('map'); return; } }
@@ -7305,6 +7424,7 @@ function buildTouchUI() {
   // Leaving the app (a call, the home button) drops every touch.
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) return;
+    releaseControls();
     touch.stick = null; touch.look = null; touch.moveX = touch.moveY = 0; touch.sprint = false;
     if (!touch.autoRun) { $('tstick').style.display = 'none'; $('tlock').style.display = 'none'; }
   });
@@ -7561,10 +7681,12 @@ setInterval(() => {
   if (!touchCapable) return;
   const panel = topPanel();
   const playing = !!state.me && state.inputMode !== 'pad' && !state.me.dead;
-  $('touch').hidden = (!playing || !!panel) && !touch.editing;
+  const hide = (!playing || !!panel) && !touch.editing;
+  if (hide && !$('touch').hidden) touch.releaseControls();
+  $('touch').hidden = hide;
   document.body.classList.toggle('touchui', !$('touch').hidden || (touchCapable && !!state.me && state.inputMode !== 'pad'));
   // Close button for screens that otherwise need a keyboard to leave.
-  $('tclose').hidden = !(state.inputMode !== 'pad' && panel && panel.id !== 'login' && !(panel.id === 'mapscreen' && state.mapMode !== 'view' && state.mapMode !== 'travel'));
+  $('tclose').hidden = !(state.inputMode !== 'pad' && panel && panel.id !== 'squadpanel' && panel.id !== 'login' && !(panel.id === 'mapscreen' && state.mapMode !== 'view' && state.mapMode !== 'travel'));
   if ($('touch').hidden && (touch.stick || touch.look)) { touch.stick = null; touch.look = null; touch.moveX = touch.moveY = 0; touch.sprint = false; $('tstick').style.display = 'none'; }
   $('touch').querySelector('.aim')?.classList.toggle('on', state.aiming);
   // Buttons that only matter sometimes show only then: USE when there's something to use, RELOAD when
@@ -7678,7 +7800,7 @@ function hubConnect() {
         lobby.state = m;
         // This arrives every few seconds: never redraw a list under someone's typing.
         if (!typingIn($('login'))) redraw($('login'), renderLobby);
-        if (state.panelOpen && !typingIn($('squadpanel'))) redraw($('squadpanel'), () => renderFriends($('sqFriends'), true));
+        if (state.panelOpen && !typingIn($('squadpanel'))) renderSquadPanel();
         break;
       case 'search': lobby.results = m.results; redraw($('login'), renderLobby); if (state.panelOpen) renderSquadPanel(); break;
       case 'linkCode': lobby.link = m; renderLobby(); break;
@@ -7786,37 +7908,49 @@ function renderFriends(el, inGame) {
   const go = () => hubSend({ t: 'search', q: input.value });
   srow.append(input, btn('Search', go, ''));
   el.append(srow);
-  for (const r of lobby.results || []) {
-    add(`<div class="nm">${r.name} <small class="${r.online ? 'good' : 'muted'}">${r.online ? '● online' : 'offline'}</small></div>`,
-      r.friend ? [] : r.requested ? [Object.assign(btn('Requested', () => {}), { disabled: true })] : [btn('Add friend', () => hubSend({ t: 'friendRequest', name: r.name }))]);
-  }
+  const pins = inGame ? teamPins(state, performance.now()) : [];
+  const canInvite = !state.squad.id || state.squad.myRank !== 'member';
+  const share = st.me.shareMap !== false;
+  const toggle = btn(share ? 'Sharing on' : 'Sharing off', () => hubSend({ t: 'shareMap', enabled: !share }));
+  toggle.setAttribute('aria-pressed', String(share));
+  add('<div class="nm">Friend map</div><div class="st">See each other in the same world when both share. Crew tracking is separate.</div>', [toggle]);
   if (st.requests.length) {
     head('Friend requests');
-    for (const n of st.requests) add(`<div class="nm">${n}</div>`, [btn('Accept', () => hubSend({ t: 'friendAccept', name: n }), ''), btn('Decline', () => hubSend({ t: 'friendDecline', name: n }))]);
+    for (const n of st.requests) add(`<div class="nm">${esc(n)}</div>`, [btn('Accept', () => hubSend({ t: 'friendAccept', name: n }), ''), btn('Decline', () => hubSend({ t: 'friendDecline', name: n }))]);
   }
-  head(`Friends (${st.friends.length})`);
-  if (!st.friends.length) add('<div class="st">No friends yet. Search for a callsign above, or add people you play with.</div>');
-  const crewNames = new Set((state.squad.members || []).map((m) => m.name));
+  const known = new Set([...st.friends.map(f => f.name), ...st.requests, ...st.sent]);
+  for (const r of lobby.results || []) {
+    if (known.has(r.name)) continue;
+    add(`<div class="nm">${esc(r.name)} <small class="muted">${r.online ? 'online' : 'offline'}</small></div>`,
+      [btn('Add friend', () => hubSend({ t: 'friendRequest', name: r.name }))]);
+    known.add(r.name);
+  }
+  head(`Friends · ${st.friends.filter(f => f.online).length} online / ${st.friends.length}`);
+  if (!st.friends.length) add('<div class="st">Search for a callsign or add someone you played with.</div>');
+  const crewNames = new Set(state.squad.members.map(m => m.name));
   for (const f of st.friends) {
-    const where = f.world ? `in ${f.worldName}` : f.online ? 'in the lobby' : 'offline';
+    const pin = pins.find(p => p.name === f.name);
+    const here = inGame && (pin || f.world === state.worldId);
+    const where = here ? 'In your world' : f.world ? f.worldName : f.online ? 'In the lobby' : 'Offline';
     const buttons = [];
-    if (inGame && f.online && f.world !== state.worldId) buttons.push(btn('Invite here', () => send({ t: 'squad', action: 'ticket', for: f.name }), ''));
-    if (inGame && f.world === state.worldId && !crewNames.has(f.name)) buttons.push(btn('Crew invite', () => send({ t: 'squad', action: 'invite', name: f.name }), ''));
-    if (f.world && f.world !== state.worldId) buttons.push(btn(`Join ${f.worldName}`, () => playWorld(f.world)));
-    // Removing a friend takes two presses: the first asks, the second does it (no browser pop-up).
-    const rm = btn('Remove', () => {
-      if (rm.dataset.sure) return hubSend({ t: 'unfriend', name: f.name });
-      rm.dataset.sure = '1'; rm.textContent = `Remove ${f.name}? Press again`; rm.className = 'danger-btn';
-      setTimeout(() => { if (rm.isConnected) { delete rm.dataset.sure; rm.textContent = 'Remove'; rm.className = 'ghost'; } }, 4000);
-    });
-    rm.dataset.pad = `rm-${f.name}`;
-    buttons.push(rm);
-    add(`<div class="nm"><span class="${f.online ? 'good' : 'muted'}">●</span> ${f.name} <small class="muted">${where}${crewNames.has(f.name) ? ' · your crew' : ''}</small></div>`, buttons);
+    if (pin) buttons.push(btn('Locate', () => locateAgent(pin.id), 'locate'));
+    if (inGame && f.online && !here) buttons.push(btn('Invite here', () => send({ t: 'squad', action: 'ticket', for: f.name }), ''));
+    if (here && canInvite && !crewNames.has(f.name)) buttons.push(btn('Crew invite', () => send({ t: 'squad', action: 'invite', name: f.name }), ''));
+    if (f.world && !here && f.world !== state.worldId) buttons.push(btn(`Join ${f.worldName}`, () => playWorld(f.world)));
+    const remove = confirmAction('Unfriend', `Remove ${f.name}?`, () => hubSend({ t: 'unfriend', name: f.name }));
+    remove.dataset.pad = 'rm-' + f.name;
+    buttons.push(remove);
+    add(`<div class="nm"><span class="${f.online ? 'good' : 'muted'}">●</span> ${esc(f.name)}</div><div class="st">${esc(where)}${crewNames.has(f.name) ? ' · Your crew' : ''}</div>`, buttons);
   }
-  if (st.recent.length) {
+  if (st.sent.length) {
+    head('Sent requests');
+    for (const name of st.sent) add(`<div class="nm">${esc(name)}</div>`, [btn('Cancel request', () => hubSend({ t: 'cancelRequest', name }))]);
+  }
+  const recent = st.recent.filter(r => !known.has(r.name));
+  if (recent.length) {
     head('Played with recently');
-    for (const r of st.recent) add(`<div class="nm">${r.name} <small class="muted">${r.world ? `in ${r.worldName}` : r.online ? 'online' : 'offline'}</small></div>`,
-      st.sent.includes(r.name) ? [Object.assign(btn('Requested', () => {}), { disabled: true })] : [btn('Add friend', () => hubSend({ t: 'friendRequest', name: r.name }))]);
+    for (const r of recent) add(`<div class="nm">${esc(r.name)} <small class="muted">${r.world ? `in ${r.worldName}` : r.online ? 'online' : 'offline'}</small></div>`,
+      [btn('Add friend', () => hubSend({ t: 'friendRequest', name: r.name }))]);
   }
 }
 /** An invite pops up wherever you are: in the lobby or mid-game. */

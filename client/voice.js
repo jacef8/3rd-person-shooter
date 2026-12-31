@@ -49,7 +49,7 @@ export function createVoice({ send, sendBin, myId, posOf, onTalking }) {
       mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       mic.getAudioTracks().forEach((t) => { t.enabled = talking; });
       for (const p of peers.values()) p.tr?.sender.replaceTrack(mic.getAudioTracks()[0]);
-    } catch { micAsked = false; mic = null; onTalking?.(null, 'The microphone is blocked: allow it for this site in the browser to talk'); }
+    } catch { micAsked = false; mic = null; talking = false; onTalking?.(false, 'The microphone is blocked: allow it for this site in the browser to talk'); }
     return mic;
   }
 

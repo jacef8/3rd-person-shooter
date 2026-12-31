@@ -67,6 +67,23 @@ function startWorld(w) {
   w.proc = proc;
   w.startedAt = Date.now();
   proc.on('message', (m) => {
+    // Only the world process knows who's deployed. Match authenticated
+    // accounts here, and return only this world's transient player IDs.
+    if (m?.t === 'mapRoster') {
+      const ids = new Map(m.players);
+      const pairs = [];
+      for (const [token, id] of ids) {
+        const a = hub.accounts[token];
+        if (!a || a.shareMap === false) continue;
+        for (const ft of a.friends) {
+          const friend = hub.accounts[ft];
+          if (ids.has(ft) && friend && friend.shareMap !== false && friend.friends.includes(token))
+            pairs.push([id, ids.get(ft)]);
+        }
+      }
+      if (proc.connected) proc.send({ t: 'mapPairs', pairs });
+      return;
+    }
     if (m?.t !== 'who') return;
     const tok = typeof m.token === 'string' ? m.token : '';
     const a = hub.accounts[tok];
@@ -144,7 +161,7 @@ function view(token) {
   };
   return {
     t: 'state',
-    me: { name: a.name, world: worldOf(a.name)?.id ?? null },
+    me: { name: a.name, world: worldOf(a.name)?.id ?? null, shareMap: a.shareMap !== false },
     worlds: WORLDS.map((w) => ({ id: w.id, name: w.name, online: w.online, cap: WORLD_CAP, up: w.up, friends: a.friends.filter((f) => hub.accounts[f] && worldOf(hub.accounts[f].name) === w).map((f) => hub.accounts[f].name) })),
     friends: a.friends.map(person).filter(Boolean).sort((x, y) => (y.online - x.online) || x.name.localeCompare(y.name)),
     requests: a.requestsIn.map((t) => hub.accounts[t]?.name).filter(Boolean),
@@ -250,9 +267,9 @@ function friendAccept(token, name) {
 function friendDecline(token, name) {
   const me = hub.accounts[token];
   const found = byName(name);
-  if (!found) return;
+  if (!found || !me.requestsIn.includes(found[0])) return;
   me.requestsIn = me.requestsIn.filter((t) => t !== found[0]);
-  touch(); push(token);
+  touch(); push(token); push(found[0]);
 }
 function unfriend(token, name) {
   const found = byName(name);
@@ -318,6 +335,16 @@ hubWss.on('connection', (ws, req) => {
     const t = ws.token;
     switch (m.t) {
       case 'search': return search(t, m.q);
+      case 'shareMap':
+        if (typeof m.enabled !== 'boolean') return;
+        hub.accounts[t].shareMap = m.enabled;
+        touch(); push(t);
+        return;
+      case 'cancelRequest': {
+        const recipient = byName(m.name);
+        if (recipient) friendDecline(recipient[0], hub.accounts[t].name);
+        return;
+      }
       case 'friendRequest': return friendRequest(t, m.name);
       case 'friendAccept': return friendAccept(t, m.name);
       case 'friendDecline': return friendDecline(t, m.name);

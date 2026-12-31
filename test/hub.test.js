@@ -28,7 +28,7 @@ function hubConn(token) {
 function worldConn(world, name, token, ticket) {
   const ws = new WebSocket(`ws://localhost:${PORT}/world/${world}`);
   const c = { ws, msgs: [] };
-  ws.on('message', (raw) => { const m = JSON.parse(raw); c.msgs.push(m); if (m.t === 'welcome') c.welcome = m; if (m.t === 'you') c.you = m; if (m.t === 'squad') c.squad = m; if (m.t === 'correct' && m.force) c.pos = m; });
+  ws.on('message', (raw) => { const m = JSON.parse(raw); c.msgs.push(m); if (m.t === 'friendMap') c.pins = m.friends; if (m.t === 'welcome') c.welcome = m; if (m.t === 'you') c.you = m; if (m.t === 'squad') c.squad = m; if (m.t === 'correct' && m.force) c.pos = m; });
   c.send = (m) => ws.send(JSON.stringify(m));
   c.got = (fn, ms) => until(() => c.msgs.find(fn), ms);
   return new Promise((r) => ws.on('open', () => { c.send({ t: 'join', name, token, ticket }); r(c); }));
@@ -134,4 +134,29 @@ test('lobby: callsigns, friends, presence, invites into your world and crew, dep
   // Only friends can be invited.
   a.send({ t: 'invite', name: 'Cal', world: 2 });
   await a.got((m) => m.t === 'error' && /only invite friends/.test(m.text));
+  // Only accepted, same-world friends outside the crew get separate pins.
+  wc.send({ t: 'deploy', kind: 'contact', id: 0 });
+  await wc.got(m => m.t === 'deployed');
+  a.send({ t: 'friendRequest', name: 'Cal' });
+  await until(() => cal.state.requests.includes('Ava'));
+  a.send({ t: 'cancelRequest', name: 'Cal' });
+  await until(() => !cal.state.requests.includes('Ava') && !a.state.sent.includes('Cal'));
+  assert.ok(!wc.pins?.length);
+  cal.send({ t: 'friendRequest', name: 'Ava' });
+  await until(() => a.state.requests.includes('Cal'));
+  a.send({ t: 'friendAccept', name: 'Cal' });
+  await until(() => wc.pins?.length && wa.pins?.length);
+  assert.deepEqual(wa.pins.map(f => f.name), ['Cal']);
+  assert.deepEqual(wc.pins.map(f => f.name), ['Ava']);
+  assert.deepEqual(Object.keys(wc.pins[0]).sort(), ['id', 'name', 'x', 'z']);
+  assert.ok(Number.isFinite(wc.pins[0].x) && Number.isFinite(wc.pins[0].z));
+  assert.ok(!wb.pins?.length);
+  assert.ok(!('x' in a.state.friends.find(f => f.name === 'Cal')));
+  cal.send({ t: 'shareMap', enabled: false });
+  await until(() => cal.state.me.shareMap === false && !wa.pins.length && !wc.pins.length);
+  cal.send({ t: 'shareMap', enabled: true });
+  await until(() => wa.pins.length && wc.pins.length);
+  a.send({ t: 'unfriend', name: 'Cal' });
+  await until(() => !wa.pins.length && !wc.pins.length);
+
 });

@@ -190,6 +190,21 @@ H medkit · Tab inventory · F tag · G throw grenade (Z switches sensor/stun) �
 B crew ping · P crew panel and leaderboards · M map · X build mode (1-5 piece, R rotate, click
 place, E upgrade, Q dismantle). Controller layout below. Open your stash (E at the orange crate in your house) → **Open Gunsmith**.
 
+## Phone controls and playing together
+
+- Hold the right **FIRE** button to aim and shoot. Drag the same thumb to track a target while
+  moving with your left thumb. Release to lower the sights, or tap **AIM** first to keep them up.
+  Turn off **Aim with FIRE** in **Crew → Settings** to use separate controls.
+- Tap the microphone beside **MORE** to toggle open mic. Green means on. Check **Crew → Settings**
+  to choose crew or nearby voice.
+- Open **Crew → Friends** to search by callsign, manage requests, invite friends or tap **Locate**
+  to center the map on a player. **Crew → Nearby** lists players around you.
+- Accepted friends appear in cyan on both maps when both players are deployed in the same world
+  and sharing is on. Sharing starts on. Either player can turn it off under **Friends → Friend map**.
+  Death or camouflage also pauses friend tracking. Green crew markers work separately.
+- Open **Crew → Crew** to see ranks and online status. Leaders and officers can tap **Manage**
+  for the actions available to their rank.
+
 ## Built for a controller (Backbone One or any gamepad)
 
 The controller is the main way to play; keyboard and mouse, and touch, also work. Controllers come
@@ -204,7 +219,7 @@ through the browser's standard gamepad layout, which is how a Backbone One shows
 - **Sights with two magnifications:** R3 while aiming flips between them.
 - **Invites and trade requests** (the bar at the top of the screen): hold ⧉ to say yes. It goes
   away by itself if you ignore it.
-- **Look speed and inverted look:** in the crew panel (hold ☰), under Controller.
+- **Look speed and inverted look:** in the crew panel (hold ☰), under Settings.
 - **Menus keep your place.** Every screen opens with its first choice highlighted, and the highlight
   stays where you put it when a screen refreshes itself.
 - Prompts and hints name the controller's buttons once you press one.
